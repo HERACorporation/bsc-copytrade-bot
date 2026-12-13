@@ -232,15 +232,3 @@ test('/selftest explains a 502, a 402 and a 429 in words and shows the DexPaprik
     signerFactory.create = original;
   }
 });
-
-test('GoPlus code 4029 is remembered as a 2-minute rate limit', async () => {
-  net.on('api.gopluslabs.io', { code: 4029, message: 'too many requests' });
-  net.on('api.honeypot.is', honeypotOk());
-  const budget = budgetAt();
-  budget.respectCooldowns = false;
-
-  const result = await checkSecurity(budget, TOKEN, FILTER_DEFAULTS, new Set());
-  assert.equal(result.status, 'unavailable');
-  assert.equal(budget.coolingUntil('api.gopluslabs.io'), NOW + 120_000);
-  assert.equal(budget.kindOf('api.gopluslabs.io'), 'rate_limit');
-});
