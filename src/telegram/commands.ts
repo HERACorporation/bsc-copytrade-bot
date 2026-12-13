@@ -1,4 +1,4 @@
-import { TRANSFER_TOPIC } from '../chain/constants.ts';
+import { PANCAKE_V2_ROUTER, TRANSFER_TOPIC } from '../chain/constants.ts';
 import { addressToTopic } from '../chain/abi.ts';
 import { signerFactory } from '../chain/signer.ts';
 import { FILTER_DEFAULTS, isFilterKey, resetOverrides, saveOverride, type FilterKey } from '../config.ts';
@@ -11,6 +11,7 @@ import type { TokenRow } from '../core/tokens.ts';
 import { all, exec, one } from '../db.ts';
 import { dur, esc, links, localTime, pct, price, short, usd } from '../format.ts';
 import { checkSecurity } from '../sources/security.ts';
+import { screenAddress } from '../sources/goplusAddress.ts';
 import { fetchMarkets } from '../sources/dexscreener.ts';
 import { paprikaMarket } from '../sources/dexpaprika.ts';
 import { copyTraders, smartMoneyCoins } from '../sources/dextrading.ts';
@@ -30,6 +31,7 @@ export const COMMAND_MENU: { command: string; description: string }[] = [
   { command: 'status', description: 'وضعیت ربات و سرویس‌ها' },
   { command: 'report', description: 'گزارش همین الان' },
   { command: 'wallets', description: 'واچ‌لیست کیف پول‌ها' },
+  { command: 'rejected', description: 'کیف پول‌های ردشده و دلیل‌شان' },
   { command: 'tokens', description: 'توکن‌هایی که از فیلتر عبور کردند' },
   { command: 'positions', description: 'موقعیت‌های باز و بسته' },
   { command: 'signals', description: 'آخرین سیگنال‌ها' },
@@ -47,6 +49,7 @@ const HELP = [
   '/status — وضعیت سیستم و سرویس‌ها',
   '/report — گزارش همین الان',
   '/wallets — واچ‌لیست · <code>/wallet 0x…</code> جزئیات یک کیف پول',
+  '/rejected — کیف پول‌های ردشده و دلیل دقیق ردشدن هرکدام',
   '/tokens — توکن‌هایی که از فیلتر مرحله ۱ عبور کردند',
   '/positions — موقعیت‌های باز و آخرین بسته‌شده‌ها',
   '/signals — آخرین خریدهای کیف پول‌های واچ‌لیست',
@@ -129,6 +132,35 @@ async function wallets(ctx: Ctx, args: string[]): Promise<string> {
     lines.push(`${i + 1}. ${walletLink(w.address)}${w.status === 'paused' ? ' 🔇' : ''} — امتیاز <b>${w.score}</b> · ${stats}`);
   });
   return lines.join('\n');
+}
+
+/** The wallets the bot turned away lately, each with the exact reasons: the way to see which rule does the work and which one needs tuning. */
+async function rejected(ctx: Ctx, args: string[]): Promise<string[]> {
+  const n = Math.min(30, Math.max(1, Number(args[0]) || 10));
+  const rows = await all<WalletRowFull>(ctx.db, `SELECT * FROM wallets WHERE status = 'rejected' ORDER BY analyzed_at DESC LIMIT ?`, n);
+  if (rows.length === 0) return ['هنوز کیف پولی رد نشده است.'];
+  const blocks = rows.map((w) => {
+    let reasons: string[] = [];
+    try {
+      const parsed = JSON.parse(w.reasons) as unknown;
+      if (Array.isArray(parsed)) reasons = parsed.map(String);
+    } catch {
+      /* no readable reasons */
+    }
+    const stats = w.win_rate === null ? '' : ` · Win ${(w.win_rate * 100).toFixed(0)}% · PnL ${usd(w.realized_pnl_usd ?? 0)} · ${w.closed_tokens ?? 0} توکن`;
+    return [`${walletLink(w.address)} (${w.source}${w.analyzed_at ? `, ${dur(ctx.now - w.analyzed_at)} پیش` : ''}) — امتیاز ${w.score}${stats}`, ...reasons.slice(0, 4).map((r) => `   • ${esc(r.slice(0, 140))}`)].join('\n');
+  });
+  const out: string[] = [];
+  let current = [`🚫 <b>آخرین کیف پول‌های ردشده</b> (${rows.length}) — هر کدام با دلیل دقیق. برای نرم‌تر کردن یک قانون: <code>/set NAME VALUE</code> (فهرست: /filters)`];
+  for (const block of blocks) {
+    if ((current.join('\n\n') + block).length > 3500) {
+      out.push(current.join('\n\n'));
+      current = [];
+    }
+    current.push(block);
+  }
+  out.push(current.join('\n\n'));
+  return out;
 }
 
 async function walletDetail(ctx: Ctx, args: string[]): Promise<string> {
@@ -253,7 +285,7 @@ const GROUPS: { title: string; keys: FilterKey[] }[] = [
   { title: 'امنیت توکن', keys: ['MAX_BUY_TAX_PCT', 'MAX_SELL_TAX_PCT', 'MAX_CREATOR_PCT', 'MAX_OWNER_PCT', 'MAX_TOP10_PCT', 'MIN_LP_LOCKED_PCT', 'MIN_HOLDERS', 'TOKEN_RECHECK_MIN'] },
   { title: 'سیگنال خرید', keys: ['SIGNAL_MIN_TOKEN_AGE_MIN', 'SIGNAL_MIN_LIQUIDITY_USD', 'SIGNAL_REQUIRE_PUMP', 'MAX_CHASE_PCT', 'MIN_LEADER_BUY_USD', 'MAX_SIGNAL_DELAY_MIN', 'NOTIFY_REJECTED'] },
   { title: 'مرحله ۲ — انتخاب کیف پول', keys: ['CANDIDATE_MIN_PNL_USD', 'CANDIDATE_MAX_SUPPLY_PCT', 'CANDIDATE_MAX_PER_TOKEN', 'WALLET_HISTORY_DAYS', 'WALLET_MAX_PAGES', 'MIN_WALLET_AGE_DAYS', 'MIN_CLOSED_TOKENS', 'MAX_CLOSED_TOKENS', 'MIN_WIN_RATE_PCT', 'MAX_WIN_RATE_PCT', 'MIN_REALIZED_PNL_USD', 'MIN_ROI_PCT', 'MIN_ACTIVE_DAYS', 'MIN_PROFITABLE_DAY_PCT', 'MIN_WIN_STREAK', 'MAX_TRADES_PER_ACTIVE_DAY', 'MIN_MEDIAN_HOLD_MIN', 'MAX_MEV_SHARE_PCT', 'MAX_INACTIVE_DAYS', 'MIN_SCORE', 'MAX_WATCHED_WALLETS', 'REEVAL_HOURS'] },
-  { title: 'کیف پول از DexTrading', keys: ['DT_ENABLED', 'DT_PERIOD_DAYS', 'DT_RANK_EVERY_MIN', 'DT_TRADERS_LIMIT', 'DT_MIN_CLOSED', 'DT_MIN_ALLIN_RATIO', 'DT_MAX_CAUTIONS', 'DT_MAX_BEST_COIN_SHARE_PCT', 'DT_MAX_ZERO_COINS_PCT', 'DT_REQUIRE_GOOD_PICK', 'DT_ALLOW_SWING', 'DT_ALLOW_SCALPER', 'DT_ALLOW_HOLDER', 'DT_ONCHAIN_CHECK', 'MIN_WALLET_TXS', 'MAX_WALLET_TXS', 'MIN_WALLET_BNB', 'DT_MIN_SCORE', 'DT_RECHECK_PER_CYCLE', 'DT_COINS_EVERY_MIN', 'DT_COINS_LIMIT'] },
+  { title: 'کیف پول از DexTrading', keys: ['DT_ENABLED', 'DT_PERIOD_DAYS', 'DT_RANK_EVERY_MIN', 'DT_TRADERS_LIMIT', 'DT_MIN_CLOSED', 'DT_MIN_ALLIN_RATIO', 'DT_MAX_CAUTIONS', 'DT_MAX_BEST_COIN_SHARE_PCT', 'DT_MAX_ZERO_COINS_PCT', 'DT_MAX_AVG_PROFIT_USD', 'DT_REQUIRE_GOOD_PICK', 'DT_ALLOW_SWING', 'DT_ALLOW_SCALPER', 'DT_ALLOW_HOLDER', 'DT_ONCHAIN_CHECK', 'DT_ADDRESS_SCREEN', 'MIN_WALLET_TXS', 'MAX_WALLET_TXS', 'MIN_WALLET_BNB', 'DT_MIN_SCORE', 'DT_RECHECK_PER_CYCLE', 'DT_COINS_EVERY_MIN', 'DT_COINS_LIMIT'] },
   { title: 'خروج از موقعیت', keys: ['TAKE_PROFIT_PCT', 'STOP_LOSS_PCT', 'TRAIL_ACTIVATE_PCT', 'TRAIL_PCT', 'MAX_HOLD_HOURS', 'LIQUIDITY_DROP_EXIT_PCT', 'COPY_SELL_PCT'] },
   { title: 'سرعت و بودجه', keys: ['REPORT_EVERY_MIN', 'DAILY_REPORT_HOUR', 'MOBULA_DAILY_CREDITS', 'MAX_TOKENS_PER_CYCLE', 'MAX_WALLETS_PER_CYCLE', 'MARKET_FALLBACK_MAX', 'SECURITY_MIN_SOURCES'] },
 ];
@@ -358,6 +390,12 @@ async function selftest(ctx: Ctx): Promise<string> {
     if (r.status === 'unavailable') throw new Error(r.verdict.reasons.join(' ؛ '));
     return `هر دو پاسخ دادند (${r.status})`;
   });
+  if (f.DT_ADDRESS_SCREEN > 0) {
+    await check('GoPlus — غربال آدرس کیف پول', async () => {
+      const flags = await screenAddress(ctx.budget, PANCAKE_V2_ROUTER); // a well-known address: it must come back clean
+      return flags.length === 0 ? 'پاسخ داد (آدرس آزمایشی تمیز است)' : `پاسخ داد ولی آدرس آزمایشی علامت دارد: ${flags.join('، ')}`;
+    });
+  } else lines.push('➖ غربال آدرس GoPlus خاموش است (DT_ADDRESS_SCREEN = 0)');
   const dextools = makeDextools(ctx.env, ctx.budget, f);
   if (dextools) {
     await check('DEXTools (اختیاری)', async () => `${(await dextools.rankings()).length} توکن در رتبه‌بندی`);
@@ -412,6 +450,7 @@ const HANDLERS: Record<string, Handler> = {
   report: async (ctx) => (await buildReport(ctx, ctx.now - 3_600_000, {}, true)) ?? 'گزارشی نیست.',
   wallets: (ctx, a) => wallets(ctx, a),
   wallet: (ctx, a) => walletDetail(ctx, a),
+  rejected: (ctx, a) => rejected(ctx, a),
   add: (ctx, a) => addWallet(ctx, a),
   remove: (ctx, a) => removeWallet(ctx, a),
   mute: (ctx, a) => muteWallet(ctx, a, true),

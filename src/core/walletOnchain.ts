@@ -23,16 +23,39 @@ export function isContractCode(code: string): boolean {
   return !EIP7702_DELEGATION.test(code);
 }
 
-/** Facts for each address; an address whose answer is missing or unreadable is null ("unknown", never a rejection). */
+/**
+ * Wallets per HTTP request. Three RPC calls each, so 30 calls per request: below the batch limit of the public BSC nodes and of
+ * the paid providers (some free plans allow far fewer than 100 calls per batch; a bigger group is not worth the risk).
+ */
+export const WALLETS_PER_REQUEST = 10;
+
+/**
+ * Facts for each address; an address whose answer is missing or unreadable is null ("unknown", never a rejection).
+ * A request that fails makes only its own wallets unknown. The error is thrown only when no request got an answer at all,
+ * so the caller can say why (for example a node that does not take batches).
+ */
 export async function readWalletFacts(rpc: Rpc, addresses: string[]): Promise<Map<string, WalletFacts | null>> {
   const out = new Map<string, WalletFacts | null>();
-  for (const group of chunk([...new Set(addresses.map(lc))], 30)) {
+  let asked = 0;
+  let failed = 0;
+  let lastError: unknown;
+  for (const group of chunk([...new Set(addresses.map(lc))], WALLETS_PER_REQUEST)) {
     const calls = group.flatMap((address) => [
       { method: 'eth_getCode', params: [address, 'latest'] },
       { method: 'eth_getTransactionCount', params: [address, 'latest'] },
       { method: 'eth_getBalance', params: [address, 'latest'] },
     ]);
-    const answers = await rpc.batch<string>(calls);
+    asked += 1;
+    let answers: (string | null)[];
+    try {
+      answers = await rpc.batch<string>(calls);
+    } catch (error) {
+      if ((error as Error).name === 'BudgetExceeded') throw error;
+      failed += 1;
+      lastError = error;
+      for (const address of group) out.set(address, null);
+      continue;
+    }
     group.forEach((address, i) => {
       const code = answers[i * 3];
       const nonce = answers[i * 3 + 1];
@@ -48,6 +71,7 @@ export async function readWalletFacts(rpc: Rpc, addresses: string[]): Promise<Ma
       }
     });
   }
+  if (asked > 0 && failed === asked) throw lastError;
   return out;
 }
 

@@ -65,6 +65,32 @@ export const goplusOk = (token: string, over: Record<string, unknown> = {}): any
   },
 });
 
+/** GoPlus address_security: every flag "0" (nothing on record); `over` sets the flags a test wants. */
+export const goplusAddress = (over: Record<string, unknown> = {}): any => ({
+  code: 1,
+  message: 'OK',
+  result: {
+    data_source: '',
+    contract_address: '0',
+    honeypot_related_address: '0',
+    phishing_activities: '0',
+    blackmail_activities: '0',
+    stealing_attack: '0',
+    fake_kyc: '0',
+    malicious_mining_activities: '0',
+    darkweb_transactions: '0',
+    cybercrime: '0',
+    money_laundering: '0',
+    financial_crime: '0',
+    blacklist_doubt: '0',
+    sanctioned: '0',
+    mixer: '0',
+    gas_abuse: '0',
+    number_of_malicious_contracts_created: '0',
+    ...over,
+  },
+});
+
 export const honeypotOk = (over: Record<string, unknown> = {}): any => ({
   honeypotResult: { isHoneypot: false },
   simulationSuccess: true,

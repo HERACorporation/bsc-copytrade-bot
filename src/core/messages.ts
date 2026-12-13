@@ -44,7 +44,7 @@ export function msgWalletAdded(address: string, score: number, m: WalletMetrics)
 }
 
 /** A wallet that joined the watchlist from a DexTrading report card (the card has no wallet age, streak or ROI). */
-export function msgDexWalletAdded(card: DexTrader, score: number, facts: WalletFacts | null = null): string {
+export function msgDexWalletAdded(card: DexTrader, score: number, facts: WalletFacts | null = null, screen: 'off' | 'clean' | 'unscreened' = 'off'): string {
   const closed = closedCoins(card);
   const best = card.bestCoin;
   return [
@@ -56,6 +56,8 @@ export function msgDexWalletAdded(card: DexTrader, score: number, facts: WalletF
     card.verdict ? `• نظر DexTrading: ${esc(card.verdict)}` : '',
     card.cautions.length > 0 ? `• هشدارها: ${card.cautions.slice(0, 3).map(esc).join(' ؛ ')}` : '',
     facts ? `• روی بلاکچین: حساب عادی (نه قرارداد) · ${facts.txCount} تراکنش ارسال‌شده · ${facts.balanceBnb.toFixed(3)} BNB` : '',
+    screen === 'clean' ? '• غربال GoPlus: سابقه‌ی اسکم، فیشینگ یا هانی‌پات برای این آدرس ثبت نشده ✅ (نبودِ سابقه تضمین نیست)' : '',
+    screen === 'unscreened' ? '• غربال GoPlus: هنوز جواب نداد؛ در چرخه‌های بعد بررسی می‌شود و اگر سابقه‌ی اسکم داشت خودکار حذف می‌شود.' : '',
     '• توجه: سن کیف پول، استریک برد و ROI در این منبع نیست.',
   ].filter((line) => line !== '').join('\n');
 }

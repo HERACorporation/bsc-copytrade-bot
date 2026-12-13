@@ -1,7 +1,7 @@
 import type { Log, Receipt, RpcTx } from '../../src/chain/rpc.ts';
 import type { Env } from '../../src/types.ts';
 import { FakeD1 } from './d1.ts';
-import { DAY, PAIR, TOKEN, WALLET, dexPair, geckoPools, goodTrades, goplusOk, honeypotOk, mobulaTrader, paprikaPools, paprikaToken } from './fixtures.ts';
+import { DAY, PAIR, TOKEN, WALLET, dexPair, geckoPools, goodTrades, goplusAddress, goplusOk, honeypotOk, mobulaTrader, paprikaPools, paprikaToken } from './fixtures.ts';
 import { MockNet, jsonRpc, status } from './net.ts';
 import { BNB, PANCAKE_V2_ROUTER, receipt, rpcTx, transferLog, txHash, withdrawalLog, word } from './chain.ts';
 
@@ -30,6 +30,10 @@ export class World {
   // security
   goplus: (token: string) => unknown = (t) => goplusOk(t);
   honeypot: () => unknown = () => honeypotOk();
+  // GoPlus address check (the scam screen of wallets): flags per address (an address that is not listed is clean)
+  addressFlags = new Map<string, Record<string, unknown>>();
+  addressCode = 1; // answer code of the address check; 4029 = too many requests
+  addressChecks: string[] = []; // the addresses that were asked about
   // Mobula
   traders: unknown[] = [mobulaTrader(WALLET)];
   trades: () => unknown[];
@@ -111,6 +115,12 @@ export class World {
     });
     net.on('gopluslabs.io', (call) => this.goplus(/contract_addresses=(0x[0-9a-f]{40})/i.exec(call.url)![1]!.toLowerCase()));
     net.on('honeypot.is', () => this.honeypot());
+    net.on('gopluslabs.io/api/v1/address_security', (call) => {
+      const address = /address_security\/(0x[0-9a-f]{40})/i.exec(call.url)![1]!.toLowerCase();
+      this.addressChecks.push(address);
+      if (this.addressCode !== 1) return { code: this.addressCode, message: 'too many requests', result: null };
+      return goplusAddress(this.addressFlags.get(address) ?? {});
+    });
     net.on('api.mobula.io/api/2/token/trader-positions', () => ({ data: this.traders }));
     net.on('api.mobula.io/api/2/wallet/trades', () => ({ data: this.trades() }));
     net.on('dextrading.com/api/mcp', (call) => {

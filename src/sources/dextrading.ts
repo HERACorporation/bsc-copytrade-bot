@@ -1,5 +1,5 @@
 import { IGNORED_TOKENS } from '../chain/constants.ts';
-import { Budget, fetchJson } from '../http.ts';
+import { Budget, BudgetExceeded, RateLimited, fetchJson } from '../http.ts';
 import { isAddress, lc } from '../util.ts';
 
 // DexTrading publishes a free, keyless, read-only MCP server (stateless JSON-RPC over HTTP).
@@ -301,7 +301,16 @@ export async function callTool(budget: Budget, name: string, args: Record<string
 export async function copyTraders(budget: Budget, period: DexPeriod, limit: number, now: number, style: DexStyle = 'any'): Promise<DexTrader[]> {
   const args: Record<string, unknown> = { chain: 'bsc', period, limit: Math.min(10, Math.max(1, Math.round(limit))) };
   if (style !== 'any') args.style = style;
-  return tradersFromRanking(await callTool(budget, 'find_traders_to_copy', args), now);
+  try {
+    return tradersFromRanking(await callTool(budget, 'find_traders_to_copy', args), now);
+  } catch (error) {
+    // The style argument comes from the vendor's published schema, which is not something this bot can check on every run.
+    // If the server turns the call down for another reason than a pause, ask once more without it: the judge still rejects
+    // the wrong styles by the style printed on each card.
+    if (style === 'any' || error instanceof BudgetExceeded || error instanceof RateLimited) throw error;
+    delete args.style;
+    return tradersFromRanking(await callTool(budget, 'find_traders_to_copy', args), now);
+  }
 }
 
 /** One wallet's report card; null when the answer has no readable card. */

@@ -2,6 +2,7 @@ import type { Filters } from '../config.ts';
 import { all, stmt } from '../db.ts';
 import { BudgetExceeded, RateLimited } from '../http.ts';
 import { copyTraders, traderReport, type DexStyle, type DexTrader } from '../sources/dextrading.ts';
+import { screenAddress } from '../sources/goplusAddress.ts';
 import type { D1Stmt } from '../types.ts';
 import { DAY_MS, errMsg } from '../util.ts';
 import { note, type Ctx } from './ctx.ts';
@@ -14,7 +15,16 @@ import type { WalletVerdict } from './walletScore.ts';
  * Bump this when the rules for DexTrading wallets get stricter: every wallet that is watched at that moment is then judged again
  * soon (one failing check removes it instead of two), so wallets chosen under the old rules do not stay on the list for days.
  */
-export const DT_RULES_VERSION = '2';
+export const DT_RULES_VERSION = '3';
+
+/** A wallet that GoPlus found clean is asked about again after a week (kv key scr:<address> holds the time of the last clean answer). */
+export const SCREEN_TTL_MS = 7 * DAY_MS;
+const SCREENS_AT_ADMISSION = 6; // GoPlus questions per run for wallets that are about to be watched
+const SCREENS_PER_CYCLE = 3; // GoPlus questions per cycle for wallets that are watched already
+const SCREEN_BACKOFF_MS = 15 * 60_000; // after a failed question GoPlus is left alone for this long (kv scr:down), so a refusing endpoint costs one call per quarter hour
+export const screenKey = (address: string): string => `scr:${address}`;
+
+type ScreenState = 'off' | 'clean' | 'unscreened' | { bad: string[] };
 
 /** The styles whose ranking is read: day traders always, swing traders by default; scalpers and holders only when allowed. */
 export function rankingStyles(f: Filters): DexStyle[] {
@@ -135,6 +145,29 @@ export async function syncDexWallets(ctx: Ctx): Promise<DexSyncResult> {
     }
   };
 
+  // GoPlus address screen. Best effort: when GoPlus cannot answer, the wallet is not rejected for that, it stays "not screened"
+  // and is asked again in a later cycle (a rate-limited host would otherwise keep every good wallet out for hours).
+  let screensLeft = SCREENS_AT_ADMISSION;
+  // after one failure the other wallets of this run, and the next cycles for a quarter of an hour, do not ask again
+  let screenDown = ctx.kv.num('scr:down', 0) > ctx.now;
+  const screenFor = async (address: string): Promise<ScreenState> => {
+    if (f.DT_ADDRESS_SCREEN <= 0) return 'off';
+    if (screenDown || screensLeft <= 0 || ctx.budget.remaining < 3) return 'unscreened';
+    screensLeft -= 1;
+    try {
+      const flags = await screenAddress(ctx.budget, address);
+      if (flags.length > 0) return { bad: flags };
+      ctx.kv.set(screenKey(address), String(ctx.now));
+      return 'clean';
+    } catch (error) {
+      if (error instanceof BudgetExceeded) throw error;
+      screenDown = true;
+      ctx.kv.set('scr:down', String(ctx.now + SCREEN_BACKOFF_MS));
+      note(ctx, `${errMsg(error)}: new wallets are added without the scam screen and screened later`);
+      return 'unscreened';
+    }
+  };
+
   const rankDue = ctx.now - ctx.kv.num('dt:rank:at', 0) >= f.DT_RANK_EVERY_MIN * 60_000;
   if (rankDue && ctx.budget.remaining >= 2) {
     // one call per style: the server then ranks only that style, so the list is not filled with scalpers that get rejected afterwards
@@ -204,29 +237,40 @@ export async function syncDexWallets(ctx: Ctx): Promise<DexSyncResult> {
         continue;
       }
       const full = f.MAX_WATCHED_WALLETS > 0 && watched.length >= f.MAX_WATCHED_WALLETS;
-      if (!full) {
+      let replaced: { address: string; score: number; source: string } | undefined;
+      if (full) {
+        const weakest = watched.filter((w) => w.source === 'discovery' || w.source === 'dextrading').sort((a, b) => a.score - b.score)[0];
+        if (!weakest || verdict.score < weakest.score + 5) {
+          statements.push(upsertStmt(ctx, card, 'rejected', verdict.score, [`watchlist is full (score ${verdict.score})`]));
+          result.rejected += 1;
+          continue;
+        }
+        replaced = weakest;
+      }
+      // the last gate, asked only for a wallet that is about to be watched: does GoPlus have a scam record for the address?
+      const screen = await screenFor(card.wallet);
+      if (typeof screen === 'object') {
+        statements.push(upsertStmt(ctx, card, 'rejected', verdict.score, screen.bad.map((x) => `GoPlus: address ${x}`)));
+        result.rejected += 1;
+        continue;
+      }
+      if (!replaced) {
         statements.push(upsertStmt(ctx, card, 'watching', verdict.score, []));
         watched.push({ address: card.wallet, score: verdict.score, source: 'dextrading' });
-        ctx.out.push(msgDexWalletAdded(card, verdict.score, facts.get(card.wallet) ?? null));
+        ctx.out.push(msgDexWalletAdded(card, verdict.score, facts.get(card.wallet) ?? null, screen));
         result.added += 1;
         continue;
       }
-      const weakest = watched.filter((w) => w.source === 'discovery' || w.source === 'dextrading').sort((a, b) => a.score - b.score)[0];
-      if (weakest && verdict.score >= weakest.score + 5) {
-        const why = [`replaced by a better wallet (${verdict.score} vs ${weakest.score})`];
-        statements.push(
-          stmt(ctx.db, `UPDATE wallets SET status = 'rejected', reasons = ?, analyzed_at = ? WHERE address = ?`, JSON.stringify(why), ctx.now, weakest.address),
-          upsertStmt(ctx, card, 'watching', verdict.score, []),
-        );
-        watched.splice(watched.indexOf(weakest), 1, { address: card.wallet, score: verdict.score, source: 'dextrading' });
-        ctx.out.push(msgWalletDropped(weakest.address, weakest.score, why));
-        ctx.out.push(msgDexWalletAdded(card, verdict.score, facts.get(card.wallet) ?? null));
-        result.added += 1;
-        result.dropped += 1;
-      } else {
-        statements.push(upsertStmt(ctx, card, 'rejected', verdict.score, [`watchlist is full (score ${verdict.score})`]));
-        result.rejected += 1;
-      }
+      const why = [`replaced by a better wallet (${verdict.score} vs ${replaced.score})`];
+      statements.push(
+        stmt(ctx.db, `UPDATE wallets SET status = 'rejected', reasons = ?, analyzed_at = ? WHERE address = ?`, JSON.stringify(why), ctx.now, replaced.address),
+        upsertStmt(ctx, card, 'watching', verdict.score, []),
+      );
+      watched.splice(watched.indexOf(replaced), 1, { address: card.wallet, score: verdict.score, source: 'dextrading' });
+      ctx.out.push(msgWalletDropped(replaced.address, replaced.score, why));
+      ctx.out.push(msgDexWalletAdded(card, verdict.score, facts.get(card.wallet) ?? null, screen));
+      result.added += 1;
+      result.dropped += 1;
     }
     if (result.pending > 0) note(ctx, `wallet check: the RPC did not answer for ${result.pending} good wallet(s), they wait for the next ranking`);
 
@@ -246,6 +290,27 @@ export async function syncDexWallets(ctx: Ctx): Promise<DexSyncResult> {
         ctx.out.push(msgWalletDropped(row.address, row.score, onChain.reasons));
         result.dropped += 1;
       }
+    }
+  }
+
+  // Wallets that are watched already: GoPlus screens each one when it joined without an answer, and again every week.
+  // A few per cycle, the longest-waiting first.
+  if (f.DT_ADDRESS_SCREEN > 0 && !screenDown) {
+    const due = watched
+      .filter((w) => w.source === 'dextrading' && ctx.now - ctx.kv.num(screenKey(w.address), 0) >= SCREEN_TTL_MS)
+      .sort((a, b) => ctx.kv.num(screenKey(a.address), 0) - ctx.kv.num(screenKey(b.address), 0))
+      .slice(0, SCREENS_PER_CYCLE);
+    for (const w of due) {
+      const screen = await screenFor(w.address);
+      if (screen === 'unscreened') break; // GoPlus is not answering (or the budget is used up): the next cycle tries again
+      if (typeof screen !== 'object') continue; // clean: the time of the answer is remembered
+      const reasons = screen.bad.map((x) => `GoPlus: address ${x}`);
+      statements.push(
+        stmt(ctx.db, `UPDATE wallets SET status = 'rejected', reasons = ?, analyzed_at = ? WHERE address = ? AND status = 'watching' AND source = 'dextrading'`, JSON.stringify(reasons), ctx.now, w.address),
+      );
+      watched.splice(watched.indexOf(w), 1);
+      ctx.out.push(msgWalletDropped(w.address, w.score, reasons));
+      result.dropped += 1;
     }
   }
 

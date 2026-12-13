@@ -112,6 +112,12 @@ export function judgeCard(c: DexTrader, f: Filters, now: number): WalletVerdict 
     const zeroShare = (100 * c.zeroCoins) / Math.max(closed, c.zeroCoins);
     if (zeroShare > f.DT_MAX_ZERO_COINS_PCT) reasons.push(`${c.zeroCoins} of ${closed} coins went to zero (${zeroShare.toFixed(0)}%)`);
   }
+  if (f.DT_MAX_AVG_PROFIT_USD > 0 && c.profitTakenUsd !== null && closed !== null && closed > 0) {
+    // $10k of profit per meme coin is not a person trading with a normal budget: a whale (its buy moves the price before the copy
+    // arrives) or an insider (it knew the coin before it was launched)
+    const average = c.profitTakenUsd / closed;
+    if (average > f.DT_MAX_AVG_PROFIT_USD) reasons.push(`profit per coin ${usd(average)} > ${usd(f.DT_MAX_AVG_PROFIT_USD)}: whale or insider scale, its trades cannot be followed`);
+  }
   const mild = c.cautions.filter((x) => !isCriticalCaution(x));
   if (mild.length > f.DT_MAX_CAUTIONS) reasons.push(`${mild.length} cautions: ${mild.slice(0, 3).join('; ')}`);
   if (c.roiPct !== null && c.roiPct < f.MIN_ROI_PCT) reasons.push(`ROI ${c.roiPct.toFixed(0)}% < ${f.MIN_ROI_PCT}%`);

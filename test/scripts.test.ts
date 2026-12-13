@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  REQUIRED_SECRETS, buildSecrets, findDatabaseId, readD1Name, readTomlString, readTradeMode, readWorkerName, redact, setDatabaseId, uuidFrom, validateEnv, workersDevUrl,
+  REQUIRED_SECRETS, WORKER_SECRETS, buildSecrets, findDatabaseId, readD1Name, readTomlString, readTradeMode, readWorkerName, redact, setDatabaseId, uuidFrom, validateEnv, workersDevUrl,
 } from '../scripts/lib.ts';
 import { readFileSync } from 'node:fs';
 
@@ -98,8 +98,9 @@ test('the workflow file is in place and runs typecheck, tests and the deploy scr
   for (const needle of ['npm run typecheck', 'npm test', 'node scripts/deploy.ts', 'CLOUDFLARE_API_TOKEN', 'TELEGRAM_WEBHOOK_SECRET', 'workflow_dispatch']) {
     assert.ok(workflow.includes(needle), needle);
   }
-  // every Worker secret must be passed to the deploy step
-  for (const name of [...REQUIRED_SECRETS, 'BSC_RPC_URL', 'MOBULA_API_KEY', 'DEXTOOLS_API_KEY', 'DEXTOOLS_PLAN', 'PRIVATE_KEY', 'TX_RPC_URL']) {
+  // every secret the deploy script knows (the single list in scripts/lib.ts) must be passed to the deploy step: a secret that is
+  // missing here is silently never uploaded to the Worker, whatever the README says
+  for (const name of new Set([...REQUIRED_SECRETS, ...WORKER_SECRETS])) {
     assert.match(workflow, new RegExp(`${name}: \\$\\{\\{ secrets\\.${name} \\}\\}`), name);
   }
   assert.doesNotMatch(workflow, /pull_request_target/, 'forks must never get the secrets');

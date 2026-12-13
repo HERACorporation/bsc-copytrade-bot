@@ -100,6 +100,8 @@ The 10 ms CPU limit on Free is the real risk: JSON parsing of API responses can 
 - Wallet monitoring uses `eth_getLogs` with topic filters only (no contract address), one range per run.
   Some free BSC nodes refuse that or cap the block range: use a NodeReal / Ankr / QuickNode style endpoint
   (comma-separate several URLs in `BSC_RPC_URL` for fail-over). BSC block time is about 0.45 s.
+- The wallet check (`src/core/walletOnchain.ts`) sends `eth_getCode`, `eth_getTransactionCount` and `eth_getBalance` for 10 wallets per HTTP request
+  (30 calls in a JSON-RPC batch), so it stays under the batch limit of public and paid nodes; a failed request only makes its own wallets "unknown".
 - Live trading only supports PancakeSwap V2 router `0x10ED43C718714eb63d5aA57B78B54704E256024E` with a WBNB pair.
 
 ## Token market data (memory)
@@ -111,6 +113,14 @@ The 10 ms CPU limit on Free is the real risk: JSON parsing of API responses can 
 ## Token security (memory)
 - GoPlus `GET https://api.gopluslabs.io/api/v1/token_security/56?contract_addresses=<addr>` -> `result[<lowercase addr>]`;
   flags are strings "0"/"1"; tax and percent fields are fractions as strings ("0.05" = 5%).
+- GoPlus address security (the scam screen of wallets, `src/sources/goplusAddress.ts`; docs read 2026-12-13, NOT called live):
+  `GET https://api.gopluslabs.io/api/v1/address_security/<addr>?chain_id=56` -> `{code: 1, message, result: {<flag>: "0"|"1", ...}}`.
+  Fields read: `honeypot_related_address, phishing_activities, blackmail_activities, stealing_attack, fake_kyc, malicious_mining_activities,
+  darkweb_transactions, cybercrime, money_laundering, financial_crime, blacklist_doubt, sanctioned, mixer, gas_abuse` ("1" = known for it)
+  and `number_of_malicious_contracts_created` (a count; > 0 = the address deployed scam contracts). `contract_address` and `data_source` are
+  information, not accusations. The docs page lists an `Authorization: Bearer` header without saying it is mandatory; the bot sends none
+  (like for token_security), so if GoPlus refuses keyless calls the screen reports "not screened" and `/selftest` shows the error code.
+  An answer without any fields is treated as "no data", never as clean. It shares the host (and the 2-minute pause after code 4029) with token_security.
 - honeypot.is `GET https://api.honeypot.is/v2/IsHoneypot?address=<addr>&chainID=56` -> `honeypotResult.isHoneypot`,
   `simulationSuccess`, `simulationResult.buyTax/sellTax` (percent), `summary.risk`.
 
@@ -133,6 +143,9 @@ The 10 ms CPU limit on Free is the real risk: JSON parsing of API responses can 
 ## Not verified (checked only by mocks)
 1. Every third-party response shape above (DexTrading, DexPaprika, DexScreener, GeckoTerminal, GoPlus, honeypot.is, Mobula, DEXTools): run `/selftest` in Telegram right after the first deploy.
    DexTrading and DexPaprika are the newest and least certain: their field names come from articles/docs, not from a live call.
+1b. GoPlus `address_security` without a key (see above) and the real wording of DexTrading cautions: the red-flag list in `CRITICAL_CAUTION`
+   (`src/core/dexScore.ts`) is a regex over words the vendor is said to use; a flag worded differently would only count as a mild caution.
+   `/rejected` shows the reasons of every turned-away wallet, so a wrong rule is visible in the first days.
 2. Mobula `percentageOfTotalSupply` units, and the Mobula chain parameter names (the client tries the variants and remembers the one that works).
 3. The `viem` package (`viem/accounts` `privateKeyToAccount().signTransaction`) was not installed in the build sandbox (network off); CI installs it and typechecks.
 4. The 10 ms CPU limit of Workers Free: could not be measured locally. Use Workers Paid for the full cycle.

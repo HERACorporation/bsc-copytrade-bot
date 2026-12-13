@@ -68,11 +68,13 @@ export const FILTER_DEFAULTS = {
   DT_MAX_CAUTIONS: 1, // harmless warnings on the card (one lucky coin, unsold bags...). Red flags (own coins, fake numbers, too fast) always reject.
   DT_MAX_BEST_COIN_SHARE_PCT: 50, // share of the profit that may come from one coin (0 = off)
   DT_MAX_ZERO_COINS_PCT: 25, // share of the traded coins that went to zero (0 = off)
+  DT_MAX_AVG_PROFIT_USD: 5000, // average profit per coin: far above this is a whale or an insider, not a person whose trades can be followed (0 = off)
   DT_REQUIRE_GOOD_PICK: 1, // 1 = only the verdict "good pick" passes ("copy with care" and "avoid" are rejected)
   DT_ALLOW_SWING: 1, // also read the ranking of swing traders (hours to days) next to day traders (minutes to hours)
   DT_ALLOW_SCALPER: 0, // 1 = also read and accept scalpers (seconds to minutes): they are bots in practice and cannot be copied
   DT_ALLOW_HOLDER: 0, // 1 = also read and accept holders (days+): their profit is mostly unrealised
   DT_ONCHAIN_CHECK: 1, // 1 = look at the wallet itself through the RPC before it is watched (smart contract, brand-new, bot-scale)
+  DT_ADDRESS_SCREEN: 1, // 1 = ask GoPlus whether the address is known for scams (deployer of honeypots, phishing...) before it is watched; best effort: no answer = not screened yet
   MIN_WALLET_TXS: 60, // transactions the wallet ever sent: fewer = a fresh or throwaway wallet (0 = off)
   MAX_WALLET_TXS: 40_000, // more = a bot-scale wallet (0 = off)
   MIN_WALLET_BNB: 0.002, // BNB for gas: a wallet without any is drained (0 = off)
