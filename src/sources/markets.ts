@@ -18,6 +18,8 @@ export interface MarketsOptions {
   fallbackMax: number;
   /** true = also read each token's pool (pair, dex, age): 2 requests per token instead of 1 */
   full: boolean;
+  /** DexPaprika free API key (secret DEXPAPRIKA_API_KEY): its allowance is counted per key, not per shared IP */
+  paprikaKey?: string;
 }
 
 /** Market data for tokens: DexScreener first, DexPaprika for the first few tokens when DexScreener fails. */
@@ -28,7 +30,7 @@ export async function fetchMarketsAny(budget: Budget, addresses: string[], optio
     if (first instanceof BudgetExceeded || options.fallbackMax <= 0) throw first;
     let markets: Map<string, TokenMarket>;
     try {
-      markets = await paprikaMarkets(budget, addresses, options.fallbackMax, options.full);
+      markets = await paprikaMarkets(budget, addresses, options.fallbackMax, options.full, { key: options.paprikaKey });
     } catch (second) {
       if (second instanceof BudgetExceeded) throw second;
       throw first;

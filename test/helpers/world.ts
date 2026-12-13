@@ -50,10 +50,16 @@ export class World {
   decimals = 18;
   rpcDown = false;
   balanceWei = 2n * 10n ** 18n;
+  // what the chain says about an address (the on-chain wallet check); the default is an ordinary, well-used account with 2 BNB
+  codes = new Map<string, string>();
+  nonces = new Map<string, number>();
+  balances = new Map<string, bigint>();
   /** JSON-RPC methods of the fake node; tests may add or replace entries (live trading tests do). */
   handlers: Record<string, (params: any[]) => unknown> = {
     eth_blockNumber: () => '0x' + this.head.toString(16),
-    eth_getBalance: () => '0x' + this.balanceWei.toString(16),
+    eth_getBalance: ([address]) => '0x' + (this.balances.get(String(address).toLowerCase()) ?? this.balanceWei).toString(16),
+    eth_getCode: ([address]) => this.codes.get(String(address).toLowerCase()) ?? '0x',
+    eth_getTransactionCount: ([address]) => '0x' + (this.nonces.get(String(address).toLowerCase()) ?? 800).toString(16),
     eth_getLogs: ([filter]) => {
       const from = Number(BigInt(filter.fromBlock));
       const to = Number(BigInt(filter.toBlock));

@@ -145,14 +145,16 @@ test('parseRpcBody reads plain JSON and server-sent events; payloadOf unwraps re
 
 // ------------------------------------------------------------------ client
 
-test('copyTraders asks for the BNB Chain ranking (no style filter, limit capped) and reads the report cards', async () => {
+test('copyTraders asks for the BNB Chain ranking (limit capped at the server maximum of 10, style only when asked) and reads the report cards', async () => {
   w.dexTraders = [dexTrader(WALLET), dexTrader(addr(0xcc), { winRatePct: 66 }), { wallet: 'bad' }];
   const cards = await copyTraders(new Budget(10), '30d', 99, NOW);
   assert.equal(cards.length, 2, 'the row without an address is skipped');
   assert.equal(cards[1]!.winRatePct, 66);
   const call = w.dexCalls[0]!;
   assert.equal(call.name, 'find_traders_to_copy');
-  assert.deepEqual(call.args, { chain: 'bsc', period: '30d', limit: 20 });
+  assert.deepEqual(call.args, { chain: 'bsc', period: '30d', limit: 10 }, 'the server accepts 1-10 traders per call and no style by default');
+  await copyTraders(new Budget(10), '7d', 0, NOW, 'swing');
+  assert.deepEqual(w.dexCalls[1]!.args, { chain: 'bsc', period: '7d', limit: 1, style: 'swing' });
   const sent = w.net.callsTo('dextrading.com')[0]!;
   assert.equal(sent.method, 'POST');
   assert.match(String((sent.headers as any).accept), /text\/event-stream/);
@@ -209,10 +211,14 @@ test('judgeCard rejects each kind of weak wallet with a readable reason', () => 
 
 test('judgeCard: one caution is fine by default, unknown verdict wording is not a rejection, filters are tunable', () => {
   assert.equal(judge({ cautions: ['profit from one coin'] }).ok, true);
-  assert.equal(judge({ verdict: 'watch only' }).ok, true, 'unknown wording: the numbers decide');
+  assert.equal(judge({ verdict: 'watch only' }, { DT_REQUIRE_GOOD_PICK: 0 }).ok, true, 'unknown wording: with the strict verdict switched off the numbers decide');
+  assert.equal(judge({ verdict: 'watch only' }).ok, false, 'by default only \"good pick\" passes');
+  assert.equal(judge({ verdict: 'copy with care' }).ok, false, '\"copy with care\" is DexTrading saying it is not sure');
+  assert.equal(judge({ verdict: 'copy with care' }, { DT_REQUIRE_GOOD_PICK: 0 }).ok, true);
+  assert.equal(judge({ verdict: '' }).ok, true, 'a card without any verdict text is judged by its numbers');
   assert.equal(judge({ verdict: 'Good pick' }).ok, true);
   assert.equal(judge({ verdict: 'good pick, not a bot' }).ok, true, '"not a bot" is not a warning');
-  assert.equal(judge({ verdict: 'no rug risk seen' }).ok, true);
+  assert.equal(judge({ verdict: 'no rug risk seen' }, { DT_REQUIRE_GOOD_PICK: 0 }).ok, true, 'a negated warning is not a warning');
   assert.equal(judge({ verdict: 'not a bot, but risky' }).ok, false, 'a real warning next to a negated one still counts');
   assert.equal(judge({ verdict: 'not a good pick, not a bot' }).ok, false);
   assert.equal(judge({ winRatePct: 58 }, { MIN_WIN_RATE_PCT: 60 }).ok, false);
@@ -275,16 +281,17 @@ test('stage 2 through DexTrading: a good wallet is watched with its card numbers
   assert.match(w.telegramText, /سن کیف پول، استریک برد و ROI در این منبع نیست/);
 });
 
-test('the ranking is read once per DT_RANK_EVERY_MIN, not every cycle', async () => {
+test('the ranking is read once per DT_RANK_EVERY_MIN (one call per style: day traders and swing traders), not every cycle', async () => {
   w.dexTraders = [dexTrader(WALLET)];
   await runCycle(w.env, NOW);
-  assert.equal(rankingCalls(), 1);
+  assert.equal(rankingCalls(), 2);
+  assert.deepEqual(w.dexCalls.filter((c) => c.name === 'find_traders_to_copy').map((c) => c.args.style), ['dayTrader', 'swing']);
   await runCycle(w.env, NOW + 10 * 60_000);
   await runCycle(w.env, NOW + 20 * 60_000);
-  assert.equal(rankingCalls(), 1, 'within the hour nothing is asked again');
+  assert.equal(rankingCalls(), 2, 'within the hour nothing is asked again');
   await runCycle(w.env, NOW + 61 * 60_000);
-  assert.equal(rankingCalls(), 2);
-  assert.equal(wallets().length, 1);
+  assert.equal(rankingCalls(), 4);
+  assert.equal(wallets().length, 1, 'the same wallet in both lists is one wallet');
 });
 
 test('a watched DexTrading wallet is dropped only after two failing rankings in a row, and a good one resets the count', async () => {
@@ -349,7 +356,7 @@ test('wallets added by hand, paused or removed are never overwritten by the rank
 
 test('a full watchlist keeps the better wallets: a clearly better newcomer replaces the weakest, a similar one is turned away', async () => {
   w.db.exec(`INSERT INTO kv (key, value, updated_at) VALUES ('filters', '{"MAX_WATCHED_WALLETS":1}', 0)`);
-  w.dexTraders = [dexTrader(WALLET, { winRatePct: 62, profitTakenUsd: 6000, allInUsd: 6000, wins: 14, losses: 6 })];
+  w.dexTraders = [dexTrader(WALLET, { winRatePct: 66, profitTakenUsd: 9000, allInUsd: 9000, wins: 20, losses: 8 })];
   await runCycle(w.env, NOW);
   const first = wallets()[0];
   assert.equal(first.status, 'watching');

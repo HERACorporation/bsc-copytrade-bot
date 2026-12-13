@@ -27,6 +27,7 @@ export interface Env {
   BSC_RPC_URL?: string; // one URL or several separated by commas
   MOBULA_API_KEY?: string;
   DEXTOOLS_API_KEY?: string;
+  DEXPAPRIKA_API_KEY?: string; // optional free key from console.dexpaprika.com: its allowance is per key, not per (shared) IP
   DEXTOOLS_PLAN?: string; // trial | standard | advanced | partner
   PRIVATE_KEY?: string;
   TX_RPC_URL?: string; // optional private / MEV-protected RPC used only to send transactions

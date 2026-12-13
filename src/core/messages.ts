@@ -4,6 +4,7 @@ import type { SecurityVerdict, TokenMarket, WalletMetrics } from '../types.ts';
 import { closedCoins } from './dexScore.ts';
 import { ageMinutes } from './tokenFilter.ts';
 import type { PositionRow, WalletRowFull } from './rows.ts';
+import type { WalletFacts } from './walletOnchain.ts';
 
 // All Telegram texts (Persian, HTML). Technical words (Win rate, PnL, ROI, TP, SL) stay in English.
 
@@ -43,7 +44,7 @@ export function msgWalletAdded(address: string, score: number, m: WalletMetrics)
 }
 
 /** A wallet that joined the watchlist from a DexTrading report card (the card has no wallet age, streak or ROI). */
-export function msgDexWalletAdded(card: DexTrader, score: number): string {
+export function msgDexWalletAdded(card: DexTrader, score: number, facts: WalletFacts | null = null): string {
   const closed = closedCoins(card);
   const best = card.bestCoin;
   return [
@@ -54,6 +55,7 @@ export function msgDexWalletAdded(card: DexTrader, score: number): string {
     `• میانه نگهداری: ${holdText(card.medianHoldMin)}${best && best.multiple !== null ? ` | بهترین کوین: ×${best.multiple.toFixed(1)}${best.sharePct !== null ? ` (${best.sharePct.toFixed(0)}٪ سود)` : ''}` : ''}`,
     card.verdict ? `• نظر DexTrading: ${esc(card.verdict)}` : '',
     card.cautions.length > 0 ? `• هشدارها: ${card.cautions.slice(0, 3).map(esc).join(' ؛ ')}` : '',
+    facts ? `• روی بلاکچین: حساب عادی (نه قرارداد) · ${facts.txCount} تراکنش ارسال‌شده · ${facts.balanceBnb.toFixed(3)} BNB` : '',
     '• توجه: سن کیف پول، استریک برد و ROI در این منبع نیست.',
   ].filter((line) => line !== '').join('\n');
 }

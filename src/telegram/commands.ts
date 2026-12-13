@@ -252,8 +252,8 @@ const GROUPS: { title: string; keys: FilterKey[] }[] = [
   { title: 'مرحله ۱ — پامپ و بازار', keys: ['PUMP_H1_PCT', 'PUMP_H6_PCT', 'PUMP_H24_PCT', 'MIN_TOKEN_AGE_MIN', 'MAX_TOKEN_AGE_DAYS', 'MIN_LIQUIDITY_USD', 'MIN_VOLUME_H24_USD', 'MIN_TXNS_H1', 'MIN_MCAP_USD', 'MAX_MCAP_USD'] },
   { title: 'امنیت توکن', keys: ['MAX_BUY_TAX_PCT', 'MAX_SELL_TAX_PCT', 'MAX_CREATOR_PCT', 'MAX_OWNER_PCT', 'MAX_TOP10_PCT', 'MIN_LP_LOCKED_PCT', 'MIN_HOLDERS', 'TOKEN_RECHECK_MIN'] },
   { title: 'سیگنال خرید', keys: ['SIGNAL_MIN_TOKEN_AGE_MIN', 'SIGNAL_MIN_LIQUIDITY_USD', 'SIGNAL_REQUIRE_PUMP', 'MAX_CHASE_PCT', 'MIN_LEADER_BUY_USD', 'MAX_SIGNAL_DELAY_MIN', 'NOTIFY_REJECTED'] },
-  { title: 'مرحله ۲ — انتخاب کیف پول', keys: ['CANDIDATE_MIN_PNL_USD', 'CANDIDATE_MAX_SUPPLY_PCT', 'CANDIDATE_MAX_PER_TOKEN', 'WALLET_HISTORY_DAYS', 'WALLET_MAX_PAGES', 'MIN_WALLET_AGE_DAYS', 'MIN_CLOSED_TOKENS', 'MAX_CLOSED_TOKENS', 'MIN_WIN_RATE_PCT', 'MIN_REALIZED_PNL_USD', 'MIN_ROI_PCT', 'MIN_ACTIVE_DAYS', 'MIN_PROFITABLE_DAY_PCT', 'MIN_WIN_STREAK', 'MAX_TRADES_PER_ACTIVE_DAY', 'MIN_MEDIAN_HOLD_MIN', 'MAX_MEV_SHARE_PCT', 'MAX_INACTIVE_DAYS', 'MIN_SCORE', 'MAX_WATCHED_WALLETS', 'REEVAL_HOURS'] },
-  { title: 'کیف پول از DexTrading', keys: ['DT_ENABLED', 'DT_PERIOD_DAYS', 'DT_RANK_EVERY_MIN', 'DT_TRADERS_LIMIT', 'DT_MIN_CLOSED', 'DT_MIN_ALLIN_RATIO', 'DT_MAX_CAUTIONS', 'DT_MAX_BEST_COIN_SHARE_PCT', 'DT_MIN_SCORE', 'DT_RECHECK_PER_CYCLE', 'DT_COINS_EVERY_MIN', 'DT_COINS_LIMIT'] },
+  { title: 'مرحله ۲ — انتخاب کیف پول', keys: ['CANDIDATE_MIN_PNL_USD', 'CANDIDATE_MAX_SUPPLY_PCT', 'CANDIDATE_MAX_PER_TOKEN', 'WALLET_HISTORY_DAYS', 'WALLET_MAX_PAGES', 'MIN_WALLET_AGE_DAYS', 'MIN_CLOSED_TOKENS', 'MAX_CLOSED_TOKENS', 'MIN_WIN_RATE_PCT', 'MAX_WIN_RATE_PCT', 'MIN_REALIZED_PNL_USD', 'MIN_ROI_PCT', 'MIN_ACTIVE_DAYS', 'MIN_PROFITABLE_DAY_PCT', 'MIN_WIN_STREAK', 'MAX_TRADES_PER_ACTIVE_DAY', 'MIN_MEDIAN_HOLD_MIN', 'MAX_MEV_SHARE_PCT', 'MAX_INACTIVE_DAYS', 'MIN_SCORE', 'MAX_WATCHED_WALLETS', 'REEVAL_HOURS'] },
+  { title: 'کیف پول از DexTrading', keys: ['DT_ENABLED', 'DT_PERIOD_DAYS', 'DT_RANK_EVERY_MIN', 'DT_TRADERS_LIMIT', 'DT_MIN_CLOSED', 'DT_MIN_ALLIN_RATIO', 'DT_MAX_CAUTIONS', 'DT_MAX_BEST_COIN_SHARE_PCT', 'DT_MAX_ZERO_COINS_PCT', 'DT_REQUIRE_GOOD_PICK', 'DT_ALLOW_SWING', 'DT_ALLOW_SCALPER', 'DT_ALLOW_HOLDER', 'DT_ONCHAIN_CHECK', 'MIN_WALLET_TXS', 'MAX_WALLET_TXS', 'MIN_WALLET_BNB', 'DT_MIN_SCORE', 'DT_RECHECK_PER_CYCLE', 'DT_COINS_EVERY_MIN', 'DT_COINS_LIMIT'] },
   { title: 'خروج از موقعیت', keys: ['TAKE_PROFIT_PCT', 'STOP_LOSS_PCT', 'TRAIL_ACTIVATE_PCT', 'TRAIL_PCT', 'MAX_HOLD_HOURS', 'LIQUIDITY_DROP_EXIT_PCT', 'COPY_SELL_PCT'] },
   { title: 'سرعت و بودجه', keys: ['REPORT_EVERY_MIN', 'DAILY_REPORT_HOUR', 'MOBULA_DAILY_CREDITS', 'MAX_TOKENS_PER_CYCLE', 'MAX_WALLETS_PER_CYCLE', 'MARKET_FALLBACK_MAX', 'SECURITY_MIN_SOURCES'] },
 ];
@@ -316,9 +316,10 @@ async function selftest(ctx: Ctx): Promise<string> {
   for (const host of ctx.budget.cooldowns.keys()) ctx.kv.del(`cool:${host}`);
   ctx.budget.cooldowns.clear();
   ctx.budget.pauseLengths.clear();
+  ctx.budget.pauseKinds.clear();
 
   await check('DexTrading — تریدرهای برتر BSC', async () => {
-    const traders = await copyTraders(ctx.budget, f.DT_PERIOD_DAYS <= 7 ? '7d' : '30d', 5, ctx.now);
+    const traders = await copyTraders(ctx.budget, f.DT_PERIOD_DAYS <= 7 ? '7d' : '30d', 5, ctx.now, 'dayTrader');
     const first = traders[0];
     if (!first) throw new Error('لیست خالی یا ناخوانا (فرمت پاسخ عوض شده؟)');
     const verdict = judgeCard(first, f, ctx.now);
@@ -343,12 +344,14 @@ async function selftest(ctx: Ctx): Promise<string> {
     return `قیمت CAKE $${price(m.priceUsd)}، نقدینگی ${usd(m.liquidityUsd)}`;
   });
   await check('DexPaprika (پشتیبان قیمت)', async () => {
-    const m = await paprikaMarket(ctx.budget, CAKE, true);
-    if (!m) throw new Error('توکن آزمایشی پیدا نشد');
+    let plan = '';
+    const m = await paprikaMarket(ctx.budget, CAKE, true, { key: ctx.env.DEXPAPRIKA_API_KEY, strict: true, observe: (r) => (plan = r.headers.get('x-api-plan') ?? '') });
+    if (!m) throw new Error('DexPaprika توکن آزمایشی را نمی‌شناسد (۴۰۴)');
     const gap = screenerPrice > 0 ? Math.abs(m.priceUsd / screenerPrice - 1) * 100 : null;
     const compare = gap === null ? '' : gap <= 10 ? ' · با DexScreener هم‌خوان' : ` · ⚠️ ${gap.toFixed(0)}٪ اختلاف قیمت با DexScreener`;
     const change = m.labels.includes('nochange') ? '⚠️ تغییر قیمت در پاسخ نیست (برای فیلتر پامپ مرحله ۱ بی‌فایده است)' : `24h ${m.change.h24.toFixed(1)}٪`;
-    return `قیمت CAKE $${price(m.priceUsd)}، نقدینگی ${usd(m.liquidityUsd)}، ${change}، استخر ${m.pairAddress ? short(m.pairAddress) : 'نامعلوم'}${compare}`;
+    const planText = ctx.env.DEXPAPRIKA_API_KEY ? (plan === 'free' ? ' · کلید رایگان فعال' : plan ? ` · ⚠️ کلید خوانده نشد، پلن «${plan}»` : ' · کلید فرستاده شد') : plan ? ` · بدون کلید (پلن ${plan}؛ سهمیه‌ی هر IP مشترک است)` : '';
+    return `قیمت CAKE $${price(m.priceUsd)}، نقدینگی ${usd(m.liquidityUsd)}، ${change}، استخر ${m.pairAddress ? short(m.pairAddress) : 'نامعلوم'}${compare}${planText}`;
   });
   await check('GoPlus + honeypot.is (امنیت)', async () => {
     const r = await checkSecurity(ctx.budget, CAKE, f, new Set());
@@ -388,7 +391,13 @@ async function selftest(ctx: Ctx): Promise<string> {
     });
   } else lines.push(`➖ PRIVATE_KEY: تنظیم نشده ${ctx.cfg.money.mode === 'live' ? '(برای حالت live لازم است!)' : '(در حالت شبیه‌سازی لازم نیست)'}`);
   if (lines.some((l) => /429|rate limited/i.test(l))) {
-    lines.push('', 'ℹ️ ۴۲۹ یعنی سرویس به‌خاطر تعداد درخواست محدود کرده. روی Cloudflare Workers آی‌پی خروجی بین چند Worker مشترک است (حدس، تأییدنشده). ربات هر سرویس ۴۲۹‌دار را چند دقیقه استراحت می‌دهد و برای قیمت از DexPaprika کمک می‌گیرد.');
+    lines.push('', 'ℹ️ ۴۲۹ یعنی سرویس به‌خاطر تعداد درخواست محدود کرده. روی Cloudflare Workers آی‌پی خروجی بین چند Worker مشترک است (حدس، تأییدنشده). ربات هر سرویس ۴۲۹‌دار را چند دقیقه استراحت می‌دهد (هر بار دو برابر) و برای قیمت از DexPaprika کمک می‌گیرد.');
+  }
+  if (lines.some((l) => /HTTP 50[234]|HTTP 52\d|server down|no answer from/i.test(l))) {
+    lines.push('', 'ℹ️ ۵۰۲/۵۰۳/۵۰۴ یعنی خودِ سرور آن سرویس خراب یا شلوغ است، نه مشکل ربات. ربات آن سرویس را ۲ تا ۲۰ دقیقه استراحت می‌دهد (هر بار دو برابر) و بعد دوباره امتحان می‌کند؛ کیف‌پول‌هایی که قبلاً در واچ‌لیست‌اند بدون DexTrading هم رصد می‌شوند.');
+  }
+  if (lines.some((l) => /HTTP 402|quota/i.test(l))) {
+    lines.push('', 'ℹ️ ۴۰۲ یعنی سهمیه‌ی رایگانِ بدون‌کلید تمام شده (برای DexPaprika ۱۰٬۰۰۰ اعتبار به‌ازای هر IP است و IP مشترک است). راه‌حل: در console.dexpaprika.com یک کلید رایگان بگیرید (بدون کارت) و آن را به‌عنوان سکرت <code>DEXPAPRIKA_API_KEY</code> بگذارید؛ سهمیه‌ی آن مال خودتان است.');
   }
   lines.push('', `⏱ ${localTime(ctx.now, ctx.cfg.tzOffsetMin)} · ${ctx.budget.used} درخواست`);
   return lines.join('\n');

@@ -170,7 +170,7 @@ export async function managePositions(ctx: Ctx): Promise<ManageResult> {
   let markets = new Map<string, TokenMarket>();
   let marketsOk = false;
   try {
-    const res = await fetchMarketsAny(ctx.budget, positions.map((p) => p.token), { fallbackMax: f.MARKET_FALLBACK_MAX, full: false });
+    const res = await fetchMarketsAny(ctx.budget, positions.map((p) => p.token), { fallbackMax: f.MARKET_FALLBACK_MAX, full: false, paprikaKey: ctx.env.DEXPAPRIKA_API_KEY });
     markets = res.markets;
     marketsOk = res.complete; // a token missing from the fallback's few answers proves nothing, so it never counts as "gone"
     if (!res.complete) note(ctx, `prices from DexPaprika (DexScreener unavailable): ${markets.size} of ${positions.length}`);

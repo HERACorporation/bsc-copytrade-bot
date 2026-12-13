@@ -26,9 +26,18 @@ The 10 ms CPU limit on Free is the real risk: JSON parsing of API responses can 
   `accept: application/json, text/event-stream`; the result is `result.content[0].text`, a JSON string; errors may come as
   `error` or `result.isError`). The client also accepts an SSE body (`data: {...}` lines) and JSON embedded in prose.
 - Exactly 5 tools are documented (dextrading.com/mcp, Glama listing, vendor articles): `find_traders_to_copy`
-  (`chain`, `period` 24h|7d|30d, `limit`, `style`), `trader_report_card` (`wallet`, `chain`), `compare_traders`,
-  `build_copy_squad`, `smart_money_buying_now` (`chain`, `period` 24h|7d, `limit` <= 15). The bot uses three of them
-  (`style` is NOT sent: its value set is unknown).
+  (`chain`, `period` 24h|7d|30d, `limit` **1-10** (default 5), `style` **scalper|dayTrader|swing|holder|any** (default any)),
+  `trader_report_card` (`wallet`, `chain`), `compare_traders`, `build_copy_squad`, `smart_money_buying_now`
+  (`chain`, `period` 24h|7d, `limit` 1-15). The bot uses three of them. Verified 2026-12-12 against the Glama listing and the vendor's
+  own tutorial (dev.to, harrywalkr): the request the bot sends (headers, body, `result.content[0].text`) is the documented one.
+  Earlier versions sent `limit` up to 20 (the server maximum is 10) and no `style`; now one call per style is made (day traders, swing traders).
+- The vendor's ranking already leaves out coin launchers, impossible numbers, inactive wallets and wallets with more than 40% of their
+  coins gone to zero. Report-card verdicts: "good pick", "copy with care", "avoid". Red flags: launches its own coins, one lucky
+  coin, unsold bags, fake numbers, too fast to copy. Styles: scalper = seconds to minutes (bots in practice), dayTrader = minutes to hours,
+  swing = hours to days, holder = days+. The vendor's own example copies only wallets whose median hold is >= 10 minutes.
+- Reliability: Glama's monitor showed 93.3% uptime over the previous 24 h (last test 2026-12-12 14:15), and two fetches of dextrading.com/mcp
+  timed out the same day, so an intermittent HTTP 502 from dextrading.com is the server, not the bot. The bot pauses the host (2, 4, 8 ... 20 min)
+  and keeps watching the wallets it already has (that needs only the RPC).
 - **There is no token security, price or liquidity tool.** Token pages (`/tokens/bsc/<0x...>`) and wallet pages
   (`/wallet/<addr>`) are HTML; the safety check is computed in the browser. No public JSON endpoint behind them was found.
   If you find one in the browser Network tab, it can be wired in as another source.
@@ -42,9 +51,14 @@ The 10 ms CPU limit on Free is the real risk: JSON parsing of API responses can 
   has a rate limit (calls are throttled by `DT_RANK_EVERY_MIN` / `DT_COINS_EVERY_MIN` and paused on 429).
 
 ## DexPaprika (official docs read 2026-12-12; NOT called live) - keyless market-data fallback
-- Base `https://api.dexpaprika.com`, network id `bsc`. Keyless: a rolling 30-day credit allowance and a per-minute rate (earlier reading of the docs:
-  about 15 requests/minute and 10,000 credits per IP; the current figures are on dexpaprika.com/api/pricing), one credit per request.
-  So it is only a fallback: `MARKET_FALLBACK_MAX` tokens per run, sequential, stops at the first 429.
+- Base `https://api.dexpaprika.com`, network id `bsc`. Limits (docs.dexpaprika.com/knowledge-base/rate-limits, read 2026-12-12):
+  keyless = 15 requests/min and 10,000 credits per IP over a rolling 30 days; free key (console.dexpaprika.com, no card) = 30 requests/min and
+  100,000 credits per KEY. When the allowance is gone the answer is **HTTP 402** (retrying does not help). On Cloudflare Workers the outgoing IP is
+  shared, so the keyless allowance may already be used up by someone else: that is the most likely reason /selftest used to say "test token not found"
+  (the bot treated every failure except 429 as "unknown token"). Now a 402 pauses the host for 6 h and /selftest prints the real status.
+  The key goes into the `Authorization` header as the whole value ("api_...", no "Bearer"); a key the server cannot read is silently ignored
+  (served as keyless), and the response header `x-api-plan` (keyless|free|...) tells which plan was used: /selftest prints it.
+  It stays a fallback: `MARKET_FALLBACK_MAX` tokens per run, sequential, stops at the first 429.
 - `GET /networks/bsc/tokens/{addr}` -> `{id, name, symbol, decimals, added_at, summary:{price_usd, fdv, liquidity_usd, pools, "24h"|"6h"|"1h"|"30m"|"15m"|"5m": {volume_usd, buys, sells, txns, last_price_usd_change}}}`.
   The field docs call `last_price_usd_change` a PERCENT change (examples 50, 10, 2, -0.5), but the docs' JUP response example omits it.
   If a real answer has none of them, the market gets the label `nochange`: `/selftest` shows a warning and the cycle notes that such tokens cannot pass the pump filter

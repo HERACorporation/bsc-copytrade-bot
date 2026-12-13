@@ -1,12 +1,29 @@
+import type { Filters } from '../config.ts';
 import { all, stmt } from '../db.ts';
 import { BudgetExceeded, RateLimited } from '../http.ts';
-import { copyTraders, traderReport, type DexTrader } from '../sources/dextrading.ts';
+import { copyTraders, traderReport, type DexStyle, type DexTrader } from '../sources/dextrading.ts';
 import type { D1Stmt } from '../types.ts';
 import { DAY_MS, errMsg } from '../util.ts';
 import { note, type Ctx } from './ctx.ts';
 import { closedCoins, hasMetrics, judgeCard } from './dexScore.ts';
 import { msgDexWalletAdded, msgWalletDropped } from './messages.ts';
+import { judgeWalletFacts, readWalletFacts, type WalletFacts } from './walletOnchain.ts';
 import type { WalletVerdict } from './walletScore.ts';
+
+/**
+ * Bump this when the rules for DexTrading wallets get stricter: every wallet that is watched at that moment is then judged again
+ * soon (one failing check removes it instead of two), so wallets chosen under the old rules do not stay on the list for days.
+ */
+export const DT_RULES_VERSION = '2';
+
+/** The styles whose ranking is read: day traders always, swing traders by default; scalpers and holders only when allowed. */
+export function rankingStyles(f: Filters): DexStyle[] {
+  const styles: DexStyle[] = ['dayTrader'];
+  if (f.DT_ALLOW_SWING > 0) styles.push('swing');
+  if (f.DT_ALLOW_SCALPER > 0) styles.push('scalper');
+  if (f.DT_ALLOW_HOLDER > 0) styles.push('holder');
+  return styles;
+}
 
 export interface DexSyncResult {
   ranked: number; // traders read from the DexTrading ranking this cycle
@@ -14,6 +31,7 @@ export interface DexSyncResult {
   rejected: number;
   dropped: number;
   rechecked: number; // report-card re-checks of watched wallets
+  pending: number; // good cards that wait because the RPC could not tell what the address is
 }
 
 interface Row {
@@ -62,7 +80,7 @@ function upsertStmt(ctx: Ctx, card: DexTrader, status: string, score: number, re
  */
 export async function syncDexWallets(ctx: Ctx): Promise<DexSyncResult> {
   const f = ctx.cfg.filters;
-  const result: DexSyncResult = { ranked: 0, added: 0, rejected: 0, dropped: 0, rechecked: 0 };
+  const result: DexSyncResult = { ranked: 0, added: 0, rejected: 0, dropped: 0, rechecked: 0, pending: 0 };
   if (f.DT_ENABLED <= 0) return result;
 
   const rows = await all<Row>(
@@ -75,6 +93,30 @@ export async function syncDexWallets(ctx: Ctx): Promise<DexSyncResult> {
   const watched = rows.filter((r) => r.status === 'watching').map((r) => ({ address: r.address, score: r.score, source: r.source }));
   const statements: D1Stmt[] = [];
   const seen = new Set<string>();
+
+  if (ctx.kv.get('dt:rules') !== DT_RULES_VERSION) {
+    // new, stricter rules: the watched DexTrading wallets are judged again soon and one failing check is enough to remove them
+    for (const row of rows) {
+      if (row.status === 'watching' && row.source === 'dextrading') {
+        row.attempts = Math.max(row.attempts, 1);
+        row.analyzed_at = 0;
+      }
+    }
+    statements.push(stmt(ctx.db, `UPDATE wallets SET attempts = MAX(attempts, 1), analyzed_at = 0 WHERE status = 'watching' AND source = 'dextrading'`));
+    ctx.kv.set('dt:rules', DT_RULES_VERSION);
+  }
+
+  // What the address itself looks like on the chain (contract? brand new? bot scale?): one batched RPC request for all wallets.
+  // When the check is on but the RPC cannot answer, a wallet is "unknown": it waits, it is neither added nor rejected.
+  const vetting = f.DT_ONCHAIN_CHECK > 0 && ctx.rpc !== null;
+  let facts = new Map<string, WalletFacts | null>();
+  const vet = (address: string): { state: 'ok' } | { state: 'unknown' } | { state: 'bad'; reasons: string[] } => {
+    if (!vetting) return { state: 'ok' }; // the check is off or there is no RPC: the card decides alone
+    const fact = facts.get(address);
+    if (!fact) return { state: 'unknown' };
+    const reasons = judgeWalletFacts(fact, f);
+    return reasons.length > 0 ? { state: 'bad', reasons } : { state: 'ok' };
+  };
 
   /** A card of a wallet that is already watched (from DexTrading): refresh it, or count a strike against it. */
   const reviewWatched = (row: Row, card: DexTrader, verdict: WalletVerdict): void => {
@@ -95,18 +137,49 @@ export async function syncDexWallets(ctx: Ctx): Promise<DexSyncResult> {
 
   const rankDue = ctx.now - ctx.kv.num('dt:rank:at', 0) >= f.DT_RANK_EVERY_MIN * 60_000;
   if (rankDue && ctx.budget.remaining >= 2) {
-    let cards: DexTrader[] = [];
-    try {
-      cards = await copyTraders(ctx.budget, f.DT_PERIOD_DAYS <= 7 ? '7d' : '30d', f.DT_TRADERS_LIMIT, ctx.now);
-      ctx.kv.set('dt:rank:at', String(ctx.now));
-    } catch (error) {
-      if (error instanceof BudgetExceeded) throw error;
-      note(ctx, `DexTrading ranking: ${errMsg(error)}`);
+    // one call per style: the server then ranks only that style, so the list is not filled with scalpers that get rejected afterwards
+    const cards: DexTrader[] = [];
+    const known = new Set<string>();
+    let answered = 0;
+    for (const style of rankingStyles(f)) {
+      if (ctx.budget.remaining < 2) break;
+      try {
+        const part = await copyTraders(ctx.budget, f.DT_PERIOD_DAYS <= 7 ? '7d' : '30d', f.DT_TRADERS_LIMIT, ctx.now, style);
+        answered += 1;
+        for (const card of part) {
+          if (known.has(card.wallet)) continue;
+          known.add(card.wallet);
+          cards.push(card);
+        }
+      } catch (error) {
+        if (error instanceof BudgetExceeded) throw error;
+        note(ctx, `DexTrading ranking (${style}): ${errMsg(error)}`);
+        if (error instanceof RateLimited) break; // the host is resting: the other styles would fail the same way
+      }
     }
+    if (answered > 0) ctx.kv.set('dt:rank:at', String(ctx.now));
     result.ranked = cards.length;
     if (cards.length > 0 && cards.every((c) => !hasMetrics(c))) note(ctx, 'DexTrading: the cards had no readable win rate and profit (did the format change? try /selftest)');
 
     const judged = cards.map((card) => ({ card, verdict: judgeCard(card, f, ctx.now) })).sort((a, b) => b.verdict.score - a.verdict.score);
+
+    if (vetting && ctx.rpc && ctx.budget.remaining >= 2) {
+      const toVet = new Set<string>();
+      for (const { card, verdict } of judged) {
+        const row = byAddress.get(card.wallet);
+        if (verdict.ok && (!row || row.status === 'queued' || row.status === 'rejected')) toVet.add(card.wallet);
+      }
+      for (const row of rows) if (row.status === 'watching' && row.source === 'dextrading') toVet.add(row.address);
+      if (toVet.size > 0) {
+        try {
+          facts = await readWalletFacts(ctx.rpc, [...toVet]);
+        } catch (error) {
+          if (error instanceof BudgetExceeded) throw error;
+          note(ctx, `wallet check (RPC): ${errMsg(error)}`);
+        }
+      }
+    }
+
     for (const { card, verdict } of judged) {
       seen.add(card.wallet);
       const row = byAddress.get(card.wallet);
@@ -120,11 +193,21 @@ export async function syncDexWallets(ctx: Ctx): Promise<DexSyncResult> {
         result.rejected += 1;
         continue;
       }
+      const onChain = vet(card.wallet);
+      if (onChain.state === 'unknown') {
+        result.pending += 1; // not rejected, not added: asked again with the next ranking
+        continue;
+      }
+      if (onChain.state === 'bad') {
+        statements.push(upsertStmt(ctx, card, 'rejected', verdict.score, onChain.reasons));
+        result.rejected += 1;
+        continue;
+      }
       const full = f.MAX_WATCHED_WALLETS > 0 && watched.length >= f.MAX_WATCHED_WALLETS;
       if (!full) {
         statements.push(upsertStmt(ctx, card, 'watching', verdict.score, []));
         watched.push({ address: card.wallet, score: verdict.score, source: 'dextrading' });
-        ctx.out.push(msgDexWalletAdded(card, verdict.score));
+        ctx.out.push(msgDexWalletAdded(card, verdict.score, facts.get(card.wallet) ?? null));
         result.added += 1;
         continue;
       }
@@ -137,7 +220,7 @@ export async function syncDexWallets(ctx: Ctx): Promise<DexSyncResult> {
         );
         watched.splice(watched.indexOf(weakest), 1, { address: card.wallet, score: verdict.score, source: 'dextrading' });
         ctx.out.push(msgWalletDropped(weakest.address, weakest.score, why));
-        ctx.out.push(msgDexWalletAdded(card, verdict.score));
+        ctx.out.push(msgDexWalletAdded(card, verdict.score, facts.get(card.wallet) ?? null));
         result.added += 1;
         result.dropped += 1;
       } else {
@@ -145,11 +228,30 @@ export async function syncDexWallets(ctx: Ctx): Promise<DexSyncResult> {
         result.rejected += 1;
       }
     }
+    if (result.pending > 0) note(ctx, `wallet check: the RPC did not answer for ${result.pending} good wallet(s), they wait for the next ranking`);
+
+    // wallets that are already watched but turn out to be contracts, throwaway or bot-scale addresses are removed at once
+    // (what the chain says is a fact, not an opinion: no second strike needed)
+    if (vetting) {
+      for (const row of rows) {
+        if (row.status !== 'watching' || row.source !== 'dextrading') continue;
+        const at = watched.findIndex((w) => w.address === row.address);
+        if (at < 0) continue; // already dropped above
+        const onChain = vet(row.address);
+        if (onChain.state !== 'bad') continue;
+        statements.push(
+          stmt(ctx.db, `UPDATE wallets SET status = 'rejected', reasons = ?, analyzed_at = ? WHERE address = ? AND status = 'watching' AND source = 'dextrading'`, JSON.stringify(onChain.reasons), ctx.now, row.address),
+        );
+        watched.splice(at, 1);
+        ctx.out.push(msgWalletDropped(row.address, row.score, onChain.reasons));
+        result.dropped += 1;
+      }
+    }
   }
 
   // Watched DexTrading wallets that the latest ranking did not show: ask for their report card now and then.
   const stale = rows
-    .filter((r) => r.status === 'watching' && r.source === 'dextrading' && !seen.has(r.address) && (r.analyzed_at ?? 0) < ctx.now - f.REEVAL_HOURS * 3_600_000)
+    .filter((r) => r.status === 'watching' && r.source === 'dextrading' && !seen.has(r.address) && watched.some((x) => x.address === r.address) && (r.analyzed_at ?? 0) < ctx.now - f.REEVAL_HOURS * 3_600_000)
     .sort((a, b) => (a.analyzed_at ?? 0) - (b.analyzed_at ?? 0))
     .slice(0, Math.max(0, f.DT_RECHECK_PER_CYCLE));
   for (const row of stale) {

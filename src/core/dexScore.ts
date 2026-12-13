@@ -14,6 +14,19 @@ export function isNegativeVerdict(verdict: string): boolean {
   return NEGATIVE_VERDICT.test(verdict.replace(NEGATED_WARNING, ' '));
 }
 
+/**
+ * Red flags on a report card that mean "this is not a skilled person we can copy": the wallet launches its own coins (dev or
+ * insider), its numbers are fake (wash trading), or it is too fast to copy (a bot). DexTrading words them like "launches its
+ * own coins", "fake numbers", "too fast to copy". One of these rejects the wallet whatever its other numbers are; the
+ * harmless cautions (one lucky coin, unsold bags) are limited by DT_MAX_CAUTIONS instead.
+ */
+export const CRITICAL_CAUTION = /launch|deploy|creator|own coins?|insider|snip|bundl|fake|impossible|wash|manipulat|self[- ]?trad|too fast|\bbots?\b|\bmev\b|sandwich|front[- ]?run|\brug/i;
+
+export const isCriticalCaution = (text: string): boolean => CRITICAL_CAUTION.test(text);
+
+/** DexTrading's three verdicts are "good pick", "copy with care" and "avoid". */
+export const isGoodPick = (verdict: string): boolean => /good\s*pick/i.test(verdict);
+
 export function closedCoins(card: DexTrader): number | null {
   if (card.wins !== null && card.losses !== null) return card.wins + card.losses;
   return card.coinsTraded;
@@ -60,13 +73,28 @@ export function judgeCard(c: DexTrader, f: Filters, now: number): WalletVerdict 
   const reasons: string[] = [];
   const closed = closedCoins(c);
 
+  // who the wallet is: a style that cannot be copied, or red flags that say scammer / bot / fake
+  if (c.styleKind === 'scalper' && f.DT_ALLOW_SCALPER <= 0) reasons.push(`style "${c.style}": holds coins for seconds or minutes (a bot pattern, too fast to copy)`);
+  if (c.styleKind === 'holder' && f.DT_ALLOW_HOLDER <= 0) reasons.push(`style "${c.style}": holds for days, so most of its profit is not taken`);
+  const critical = c.cautions.filter(isCriticalCaution);
+  if (critical.length > 0) reasons.push(`red flag: ${critical.slice(0, 2).join('; ')}`);
+  if (isNegativeVerdict(c.verdict)) reasons.push(`DexTrading verdict: ${c.verdict}`);
+  else if (f.DT_REQUIRE_GOOD_PICK > 0 && c.verdict.trim() !== '' && !isGoodPick(c.verdict)) {
+    reasons.push(`DexTrading verdict "${c.verdict}" (only "good pick" is accepted)`);
+  }
+
   if (closed === null) reasons.push('report card has no trade counts');
   else {
     if (closed < f.DT_MIN_CLOSED) reasons.push(`only ${closed} closed coins < ${f.DT_MIN_CLOSED}`);
     if (f.MAX_CLOSED_TOKENS > 0 && closed > f.MAX_CLOSED_TOKENS) reasons.push(`${closed} closed coins looks like a bot`);
   }
   if (c.winRatePct === null) reasons.push('report card has no win rate');
-  else if (c.winRatePct < f.MIN_WIN_RATE_PCT) reasons.push(`win rate ${c.winRatePct.toFixed(0)}% < ${f.MIN_WIN_RATE_PCT}%`);
+  else {
+    if (c.winRatePct < f.MIN_WIN_RATE_PCT) reasons.push(`win rate ${c.winRatePct.toFixed(0)}% < ${f.MIN_WIN_RATE_PCT}%`);
+    if (f.MAX_WIN_RATE_PCT > 0 && c.winRatePct > f.MAX_WIN_RATE_PCT && (closed ?? 0) >= 15) {
+      reasons.push(`win rate ${c.winRatePct.toFixed(0)}% is too good to be true (insider, bot or fake numbers)`);
+    }
+  }
 
   if (c.profitTakenUsd === null) reasons.push('report card has no profit');
   else {
@@ -80,8 +108,12 @@ export function judgeCard(c: DexTrader, f: Filters, now: number): WalletVerdict 
   if (share !== null && f.DT_MAX_BEST_COIN_SHARE_PCT > 0 && share > f.DT_MAX_BEST_COIN_SHARE_PCT) {
     reasons.push(`one coin gave ${share.toFixed(0)}% of the profit`);
   }
-  if (c.cautions.length > f.DT_MAX_CAUTIONS) reasons.push(`${c.cautions.length} cautions: ${c.cautions.slice(0, 3).join('; ')}`);
-  if (isNegativeVerdict(c.verdict)) reasons.push(`DexTrading verdict: ${c.verdict}`);
+  if (f.DT_MAX_ZERO_COINS_PCT > 0 && c.zeroCoins !== null && closed !== null && c.zeroCoins > 0) {
+    const zeroShare = (100 * c.zeroCoins) / Math.max(closed, c.zeroCoins);
+    if (zeroShare > f.DT_MAX_ZERO_COINS_PCT) reasons.push(`${c.zeroCoins} of ${closed} coins went to zero (${zeroShare.toFixed(0)}%)`);
+  }
+  const mild = c.cautions.filter((x) => !isCriticalCaution(x));
+  if (mild.length > f.DT_MAX_CAUTIONS) reasons.push(`${mild.length} cautions: ${mild.slice(0, 3).join('; ')}`);
   if (c.roiPct !== null && c.roiPct < f.MIN_ROI_PCT) reasons.push(`ROI ${c.roiPct.toFixed(0)}% < ${f.MIN_ROI_PCT}%`);
   if (c.lastTradeAt !== null && f.MAX_INACTIVE_DAYS > 0) {
     const idle = (now - c.lastTradeAt) / DAY_MS;

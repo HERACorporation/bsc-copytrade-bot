@@ -74,7 +74,7 @@ export async function discoverTokens(ctx: Ctx): Promise<DiscoveryResult> {
   }
   if (addresses.size === 0 && f.MARKET_FALLBACK_MAX > 0 && ctx.budget.remaining > 8) {
     try {
-      for (const address of await paprikaPumping(ctx.budget, f.MIN_LIQUIDITY_USD, f.MIN_VOLUME_H24_USD)) addresses.add(address);
+      for (const address of await paprikaPumping(ctx.budget, f.MIN_LIQUIDITY_USD, f.MIN_VOLUME_H24_USD, 25, { key: ctx.env.DEXPAPRIKA_API_KEY })) addresses.add(address);
       if (addresses.size > 0) note(ctx, `candidates from DexPaprika (the other lists were empty): ${addresses.size}`);
     } catch (error) {
       note(ctx, `DexPaprika candidates: ${errMsg(error)}`);
@@ -85,7 +85,7 @@ export async function discoverTokens(ctx: Ctx): Promise<DiscoveryResult> {
 
   let markets: Map<string, TokenMarket>;
   try {
-    const res = await fetchMarketsAny(ctx.budget, [...addresses], { fallbackMax: f.MARKET_FALLBACK_MAX, full: true });
+    const res = await fetchMarketsAny(ctx.budget, [...addresses], { fallbackMax: f.MARKET_FALLBACK_MAX, full: true, paprikaKey: ctx.env.DEXPAPRIKA_API_KEY });
     markets = res.markets;
     if (res.source === 'dexpaprika') {
       note(ctx, `market data from DexPaprika (DexScreener unavailable): ${markets.size} of ${addresses.size} tokens`);

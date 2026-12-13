@@ -160,6 +160,15 @@ export async function checkSecurity(
   extraAudit?: (address: string) => Promise<string[]>,
 ): Promise<SecurityResult> {
   const token = lc(address);
+  // Both sources are needed (SECURITY_MIN_SOURCES = 2) but one of them is resting after a 429 or an outage: asking the other one
+  // would only spend its rate limit on an answer that cannot be used. Nothing is sent, the token is asked again later.
+  if (f.SECURITY_MIN_SOURCES >= 2 && budget.respectCooldowns) {
+    const resting = ['api.gopluslabs.io', 'api.honeypot.is'].filter((host) => budget.coolingUntil(host) > 0);
+    if (resting.length > 0) {
+      const names = resting.map((host) => (host.includes('goplus') ? 'GoPlus' : 'honeypot.is'));
+      return combine([], [], names.map((n) => `${n} (resting)`), f.SECURITY_MIN_SOURCES);
+    }
+  }
   const [goplus, honeypot, extra] = await Promise.allSettled([
     fetchJson<any>(budget, `https://api.gopluslabs.io/api/v1/token_security/56?contract_addresses=${token}`, { cooldown: true }),
     fetchJson<any>(budget, `https://api.honeypot.is/v2/IsHoneypot?address=${token}&chainID=56`, { cooldown: true }),

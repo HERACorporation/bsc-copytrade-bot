@@ -6,15 +6,36 @@ import { isAddress, lc } from '../util.ts';
 // Every call is one POST. The tool result is JSON text inside result.content[0].text.
 // Tools: find_traders_to_copy, trader_report_card, compare_traders, build_copy_squad, smart_money_buying_now.
 // There is no price / liquidity / security tool: those stay with DexScreener, DexPaprika, GoPlus and honeypot.is.
+// Input schemas as published by the vendor (glama.ai listing, dextrading.com/mcp, read 2026-12-12):
+//   find_traders_to_copy   chain, limit 1-10 (default 5), style scalper|dayTrader|swing|holder|any, period 24h|7d|30d
+//   trader_report_card     wallet, chain
+//   smart_money_buying_now chain, limit 1-15, period 24h|7d
+// The vendor's ranking already leaves out coin launchers, impossible numbers, inactive wallets and wallets with many coins
+// gone to zero. Report-card verdicts: "good pick", "copy with care", "avoid". Red flags: launches its own coins, one lucky
+// coin, unsold bags, fake numbers, too fast to copy.
 export const DEXTRADING_MCP = 'https://dextrading.com/api/mcp';
 
 export type DexPeriod = '24h' | '7d' | '30d';
+/** Trading style filter of find_traders_to_copy: scalper = seconds to minutes, dayTrader = minutes to hours, swing = hours to days, holder = days+. */
+export type DexStyle = 'scalper' | 'dayTrader' | 'swing' | 'holder' | 'any';
+export type StyleKind = 'scalper' | 'dayTrader' | 'swing' | 'holder' | 'unknown';
+
+/** "day trader (minutes to hours)", "scalper (seconds to minutes)", "swing", "holder (days+)" -> the style the text names. */
+export function styleKindOf(text: string): StyleKind {
+  const t = text.toLowerCase();
+  if (/scalp/.test(t)) return 'scalper';
+  if (/day\s*-?\s*trad/.test(t)) return 'dayTrader';
+  if (/swing/.test(t)) return 'swing';
+  if (/\bhold(er|ing)?\b|hodl/.test(t)) return 'holder';
+  return 'unknown';
+}
 
 /** One row of a report card. Only the fields marked "documented" are known to exist; the rest are read if the server sends them. */
 export interface DexTrader {
   wallet: string;
   rank: string;
   style: string;
+  styleKind: StyleKind;
   profitTakenUsd: number | null; // documented
   allInUsd: number | null; // documented: profit with unsold coins counted
   winRatePct: number | null; // documented
@@ -27,6 +48,7 @@ export interface DexTrader {
   roiPct: number | null; // not documented
   coinsTraded: number | null; // not documented
   returned2x: number | null; // not documented
+  zeroCoins: number | null; // coins that went to zero (the report card shows it; the key name is not documented, so several are tried)
   lastTradeAt: number | null; // not documented
 }
 
@@ -91,7 +113,8 @@ export function parseTrader(raw: unknown, now: number): DexTrader | null {
   return {
     wallet,
     rank: textOf(raw.rank).slice(0, 80),
-    style: textOf(raw.style).slice(0, 40),
+    style: textOf(raw.style).slice(0, 60),
+    styleKind: styleKindOf(textOf(raw.style)),
     profitTakenUsd: parseNumber(pick(raw, 'profitTakenUsd', 'profitUsd')),
     allInUsd: parseNumber(pick(raw, 'allInUsd', 'profitAllInUsd')),
     winRatePct: rate,
@@ -110,6 +133,9 @@ export function parseTrader(raw: unknown, now: number): DexTrader | null {
     roiPct: parseNumber(raw.roiPct),
     coinsTraded: parseNumber(coins?.traded),
     returned2x: parseNumber(coins?.returned2xOrMore),
+    zeroCoins:
+      parseNumber(pick(raw, 'coinsGoneToZero', 'goneToZero', 'zeroCoins', 'coinsToZero', 'wentToZero')) ??
+      parseNumber(coins ? pick(coins, 'goneToZero', 'wentToZero', 'zero', 'toZero', 'goneToZeroCount') : undefined),
     lastTradeAt: agoMin === null ? null : now - agoMin * 60_000,
   };
 }
@@ -268,10 +294,14 @@ export async function callTool(budget: Budget, name: string, args: Record<string
   return payloadOf(parseRpcBody(body));
 }
 
-/** The best BNB Chain traders to copy over a period, each with its report card. */
-export async function copyTraders(budget: Budget, period: DexPeriod, limit: number, now: number): Promise<DexTrader[]> {
-  const json = await callTool(budget, 'find_traders_to_copy', { chain: 'bsc', period, limit: Math.min(20, Math.max(1, Math.round(limit))) });
-  return tradersFromRanking(json, now);
+/**
+ * The best BNB Chain traders to copy over a period, each with its report card. The server accepts 1-10 traders per call.
+ * A `style` makes the server rank only wallets of that style, so a list is not filled up with scalpers (bots) that are rejected afterwards.
+ */
+export async function copyTraders(budget: Budget, period: DexPeriod, limit: number, now: number, style: DexStyle = 'any'): Promise<DexTrader[]> {
+  const args: Record<string, unknown> = { chain: 'bsc', period, limit: Math.min(10, Math.max(1, Math.round(limit))) };
+  if (style !== 'any') args.style = style;
+  return tradersFromRanking(await callTool(budget, 'find_traders_to_copy', args), now);
 }
 
 /** One wallet's report card; null when the answer has no readable card. */
@@ -285,6 +315,7 @@ export async function smartMoneyCoins(budget: Budget, limit = 15): Promise<{ coi
   return { coins: firstArray(json, ['coins', 'tokens', 'results', 'items', 'data']).length, found: coinsFromSmartMoney(json) };
 }
 
+/** Contracts of the coins proven wallets are buying; "taking profit" coins are left out (the smart money is already leaving them). */
 export async function smartMoneyTokens(budget: Budget, limit = 15): Promise<string[]> {
-  return (await smartMoneyCoins(budget, limit)).found.map((c) => c.address);
+  return (await smartMoneyCoins(budget, limit)).found.filter((c) => !/taking\s*profit/i.test(c.signal)).map((c) => c.address);
 }

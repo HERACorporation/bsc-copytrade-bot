@@ -110,7 +110,7 @@ async function evaluateLive(ctx: Ctx, live: SignalRow[], statements: D1Stmt[], s
   const tokens = [...new Set(live.map((s) => s.token))];
   let markets: Map<string, TokenMarket>;
   try {
-    const res = await fetchMarketsAny(ctx.budget, tokens, { fallbackMax: f.MARKET_FALLBACK_MAX, full: true });
+    const res = await fetchMarketsAny(ctx.budget, tokens, { fallbackMax: f.MARKET_FALLBACK_MAX, full: true, paprikaKey: ctx.env.DEXPAPRIKA_API_KEY });
     markets = res.markets;
     if (res.source === 'dexpaprika') note(ctx, `signals: prices from DexPaprika (DexScreener unavailable), ${markets.size} of ${tokens.length} tokens`);
   } catch (error) {

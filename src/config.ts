@@ -17,11 +17,11 @@ export const FILTER_DEFAULTS = {
   MIN_MCAP_USD: 50_000,
   MAX_MCAP_USD: 50_000_000,
   // buy signals from watched wallets
-  SIGNAL_MIN_TOKEN_AGE_MIN: 10,
+  SIGNAL_MIN_TOKEN_AGE_MIN: 20, // brand-new tokens are where most rugs happen
   SIGNAL_MIN_LIQUIDITY_USD: 20_000,
   SIGNAL_REQUIRE_PUMP: 0, // 1 = only copy tokens that already pumped (usually too late)
-  MAX_CHASE_PCT: 35, // skip if price is already this far above the leader's entry
-  MIN_LEADER_BUY_USD: 100,
+  MAX_CHASE_PCT: 20, // skip if price is already this far above the leader's entry (a copy always arrives a little late)
+  MIN_LEADER_BUY_USD: 150, // a $20 "test buy" is not a conviction signal
   MAX_SIGNAL_DELAY_MIN: 10,
   NOTIFY_REJECTED: 0,
   // token security (applies to both stages)
@@ -42,31 +42,41 @@ export const FILTER_DEFAULTS = {
   WALLET_MAX_PAGES: 5, // 100 trades per page, 1 Mobula credit per page
   MIN_WALLET_AGE_DAYS: 30,
   MIN_CLOSED_TOKENS: 15,
-  MAX_CLOSED_TOKENS: 1500,
-  MIN_WIN_RATE_PCT: 55,
-  MIN_REALIZED_PNL_USD: 2000,
+  MAX_CLOSED_TOKENS: 400, // more closed coins than this in the window is a bot, not a person
+  MIN_WIN_RATE_PCT: 58,
+  MAX_WIN_RATE_PCT: 90, // above this the numbers are too good to be true (insider, bot or wash trading); 0 = off
+  MIN_REALIZED_PNL_USD: 3000,
   MIN_ROI_PCT: 15,
   MIN_ACTIVE_DAYS: 10,
   MIN_PROFITABLE_DAY_PCT: 50,
   MIN_WIN_STREAK: 4,
-  MAX_TRADES_PER_ACTIVE_DAY: 40,
-  MIN_MEDIAN_HOLD_MIN: 3,
-  MAX_MEV_SHARE_PCT: 20,
-  MAX_INACTIVE_DAYS: 7,
+  MAX_TRADES_PER_ACTIVE_DAY: 25,
+  MIN_MEDIAN_HOLD_MIN: 10, // a copy arrives 1-3 minutes late: wallets that flip a coin faster than this cannot be copied
+  MAX_MEV_SHARE_PCT: 10,
+  MAX_INACTIVE_DAYS: 5,
   MIN_SCORE: 60,
-  MAX_WATCHED_WALLETS: 40,
+  MAX_WATCHED_WALLETS: 20, // fewer, better wallets: every extra wallet is one more place for a scam or a bot to get in
   REEVAL_HOURS: 72,
   // stage 2 through DexTrading (free, no key): ranked BNB Chain traders and their report cards.
   // The card has no wallet age, streak or ROI, so it is judged on its own fields (win rate, profit, hold time, cautions...).
   DT_ENABLED: 1, // 0 = do not use DexTrading
   DT_PERIOD_DAYS: 30, // ranking window: 7 or 30
   DT_RANK_EVERY_MIN: 60, // how often the ranking is read
-  DT_TRADERS_LIMIT: 15, // traders read per ranking (max 20)
-  DT_MIN_CLOSED: 10, // wins + losses
-  DT_MIN_ALLIN_RATIO: 0.5, // profit with unsold coins must be this share of the profit taken (0 = off)
-  DT_MAX_CAUTIONS: 1, // warnings on the card (profit from one coin, coins that went to zero...)
-  DT_MAX_BEST_COIN_SHARE_PCT: 70, // share of the profit that may come from one coin (0 = off)
-  DT_MIN_SCORE: 55,
+  DT_TRADERS_LIMIT: 10, // traders read per ranking call (the server allows 1-10)
+  DT_MIN_CLOSED: 20, // wins + losses: fewer trades than this prove nothing
+  DT_MIN_ALLIN_RATIO: 0.7, // profit with unsold coins must be this share of the profit taken (0 = off)
+  DT_MAX_CAUTIONS: 1, // harmless warnings on the card (one lucky coin, unsold bags...). Red flags (own coins, fake numbers, too fast) always reject.
+  DT_MAX_BEST_COIN_SHARE_PCT: 50, // share of the profit that may come from one coin (0 = off)
+  DT_MAX_ZERO_COINS_PCT: 25, // share of the traded coins that went to zero (0 = off)
+  DT_REQUIRE_GOOD_PICK: 1, // 1 = only the verdict "good pick" passes ("copy with care" and "avoid" are rejected)
+  DT_ALLOW_SWING: 1, // also read the ranking of swing traders (hours to days) next to day traders (minutes to hours)
+  DT_ALLOW_SCALPER: 0, // 1 = also read and accept scalpers (seconds to minutes): they are bots in practice and cannot be copied
+  DT_ALLOW_HOLDER: 0, // 1 = also read and accept holders (days+): their profit is mostly unrealised
+  DT_ONCHAIN_CHECK: 1, // 1 = look at the wallet itself through the RPC before it is watched (smart contract, brand-new, bot-scale)
+  MIN_WALLET_TXS: 60, // transactions the wallet ever sent: fewer = a fresh or throwaway wallet (0 = off)
+  MAX_WALLET_TXS: 40_000, // more = a bot-scale wallet (0 = off)
+  MIN_WALLET_BNB: 0.002, // BNB for gas: a wallet without any is drained (0 = off)
+  DT_MIN_SCORE: 60,
   DT_RECHECK_PER_CYCLE: 2, // report-card re-checks of watched wallets per cycle
   DT_COINS_EVERY_MIN: 30, // how often the smart-money coin list feeds stage 1
   DT_COINS_LIMIT: 15,

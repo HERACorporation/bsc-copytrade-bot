@@ -146,7 +146,7 @@ test('each hard wallet filter can reject on its own', () => {
 
 test('a wallet that passes every hard rule but scores low is still rejected by MIN_SCORE', () => {
   const base = goodMetrics();
-  const weak = { ...base, winRate: 0.56, roi: 0.16, realizedPnlUsd: 2100, profitableDayRatio: 0.5, winStreak: 4, bigWins: 0, activeDays: 10, topWinShare: 0.9, lastTradeAt: NOW - 6 * DAY, medianHoldMin: 5 };
+  const weak = { ...base, winRate: 0.59, roi: 0.16, realizedPnlUsd: 3100, profitableDayRatio: 0.5, winStreak: 4, bigWins: 0, activeDays: 10, topWinShare: 0.9, lastTradeAt: NOW - 4.5 * DAY, medianHoldMin: 11 };
   const verdict = judgeWallet(weak, f, NOW);
   assert.ok(verdict.score < f.MIN_SCORE, `score ${verdict.score}`);
   assert.match(verdict.reasons.join(), /score/);
