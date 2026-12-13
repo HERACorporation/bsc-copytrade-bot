@@ -181,7 +181,10 @@ export async function checkSecurity(
     const code = goplus.value?.code;
     if (typeof code === 'number' && code !== 1) {
       // GoPlus reports its rate limit (code 4029) inside a normal HTTP 200 answer
-      if (code === 4029) budget.cool('api.gopluslabs.io', budget.clock() + 120_000);
+      if (code === 4029) {
+        const ms = 120_000;
+        budget.cool('api.gopluslabs.io', budget.clock() + ms, ms);
+      }
       missing.push(`GoPlus (code ${code}${typeof goplus.value?.message === 'string' ? `: ${goplus.value.message.slice(0, 40)}` : ''})`);
     } else {
       const part = evaluateGoPlus(goplus.value?.result?.[token], f, new Set([...exclude, token]));
