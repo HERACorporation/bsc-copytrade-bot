@@ -51,5 +51,6 @@ jobs:
           MOBULA_API_KEY: ${{ secrets.MOBULA_API_KEY }}
           DEXTOOLS_API_KEY: ${{ secrets.DEXTOOLS_API_KEY }}
           DEXTOOLS_PLAN: ${{ secrets.DEXTOOLS_PLAN }}
+          DEXPAPRIKA_API_KEY: ${{ secrets.DEXPAPRIKA_API_KEY }}
           PRIVATE_KEY: ${{ secrets.PRIVATE_KEY }}
           TX_RPC_URL: ${{ secrets.TX_RPC_URL }}
