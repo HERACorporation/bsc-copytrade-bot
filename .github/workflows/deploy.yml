@@ -26,8 +26,9 @@ jobs:
   deploy:
     name: Deploy to Cloudflare
     needs: check
-    # never for pull requests: they must not see the secrets
-    if: github.event_name != 'pull_request'
+    # never for pull requests: they must not see the secrets;
+    # never while the repository variable CLOUDFLARE_DEPLOY is "off" (the bot runs on Railway then, see RAILWAY.md)
+    if: github.event_name != 'pull_request' && vars.CLOUDFLARE_DEPLOY != 'off'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     concurrency:
