@@ -1,12 +1,4 @@
-name: Unzip bsc-copytrade-bot into repo root (clean)
-
-# Put bsc-copytrade-bot.zip in the root of the repo (on main) and this workflow REPLACES the project with it:
-#   1. the zip is unpacked into a temporary folder and checked (package.json, wrangler.toml, src/index.ts, migrations/0001_init.sql);
-#      a zip that is not this project stops here and NOTHING in the repo is changed,
-#   2. every old file in the repo root is deleted (except .git, .github and the names in KEEP below),
-#   3. the files of the zip are copied in, the zip is deleted, and one commit is pushed (that push starts "Check and deploy").
-# Nothing on Cloudflare is touched by this workflow: the database, its data and the Worker secrets stay as they are.
-# The secret GH_PAT (a personal access token with the "repo" and "workflow" scopes) pushes the commit.
+name: Unzip bsc-copytrade-bot.zip into repo root
 
 on:
   workflow_dispatch:
@@ -15,14 +7,9 @@ on:
     paths:
       - "bsc-copytrade-bot.zip"
 
-concurrency:
-  group: unzip-bsc-copytrade-bot
-  cancel-in-progress: false
-
 jobs:
   unzip:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
 
     permissions:
       contents: write
@@ -33,73 +20,37 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Replace the project with the zip (old files are deleted first)
+      - name: Unzip into root
         shell: bash
         run: |
-          set -euo pipefail
+          set -e
 
-          ZIP="bsc-copytrade-bot.zip"
-          TMP="__unzip_tmp"
-          # Names in the repo root that are never deleted (add your own, separated by spaces).
-          KEEP=".git .github"
-
-          # Deleting the zip below is itself a push that touches the zip path, so this workflow runs once more
-          # with nothing to unzip: that is normal, not a failure.
-          if [ ! -f "$ZIP" ]; then
-            echo "$ZIP not found - nothing to do"
-            exit 0
+          if [ ! -f "bsc-copytrade-bot.zip" ]; then
+            echo "bsc-copytrade-bot.zip not found"
+            exit 1
           fi
 
-          rm -rf "$TMP"
-          mkdir -p "$TMP"
-          unzip -oq "$ZIP" -d "$TMP"
+          rm -rf __unzip_tmp
+          mkdir -p __unzip_tmp
 
-          # Zips made on a Mac carry junk that must not end up in the repo.
-          rm -rf "$TMP/__MACOSX"
-          find "$TMP" -name .DS_Store -delete
+          unzip -oq bsc-copytrade-bot.zip -d __unzip_tmp
 
-          # The project is the top-level folder of the zip (bsc-copytrade-bot/) or the root of the zip.
-          SRC="$TMP"
-          if [ -f "$TMP/bsc-copytrade-bot/package.json" ]; then
-            SRC="$TMP/bsc-copytrade-bot"
+          shopt -s dotglob
+
+          if [ -d "__unzip_tmp/bsc-copytrade-bot" ]; then
+            cp -a __unzip_tmp/bsc-copytrade-bot/. .
+          else
+            cp -a __unzip_tmp/. .
           fi
 
-          # A zip that is not this project must never wipe the repo: everything is checked BEFORE anything is deleted.
-          for required in package.json wrangler.toml src/index.ts migrations/0001_init.sql; do
-            if [ ! -f "$SRC/$required" ]; then
-              echo "::error::$required is missing in $ZIP - the repository was NOT changed"
-              rm -rf "$TMP"
-              exit 1
-            fi
-          done
+          rm -rf __unzip_tmp
+          rm -f bsc-copytrade-bot.zip
 
-          # The zip must never replace the git data of this repo, nor bring dependencies or local build folders.
-          rm -rf "$SRC/.git" "$SRC/node_modules" "$SRC/.wrangler"
-
-          # Delete the old project.
-          shopt -s dotglob nullglob
-          for path in ./*; do
-            name="${path#./}"
-            skip=0
-            for keep in $KEEP "$TMP" "$ZIP"; do
-              if [ "$name" = "$keep" ]; then skip=1; fi
-            done
-            if [ "$skip" = 1 ]; then continue; fi
-            echo "removing $name"
-            rm -rf -- "$path"
-          done
-
-          # Put the new project in.
-          cp -a "$SRC"/. .
-          rm -rf "$TMP" "$ZIP"
-          echo "done: the repository now holds the files of the zip (and: $KEEP)"
-
-      - name: Commit and push
+      - name: Commit and Push
         shell: bash
         env:
           GH_PAT: ${{ secrets.GH_PAT }}
         run: |
-          set -euo pipefail
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
 
@@ -110,11 +61,6 @@ jobs:
             exit 0
           fi
 
-          if [ -z "${GH_PAT:-}" ]; then
-            echo "::error::the secret GH_PAT is missing (repository Settings > Secrets and variables > Actions)"
-            exit 1
-          fi
+          git commit -m "chore: unzip bsc-copytrade-bot.zip into repo root"
 
-          git commit -m "chore: replace the project with bsc-copytrade-bot.zip (clean)"
-
-          git push "https://x-access-token:${GH_PAT}@github.com/${{ github.repository }}.git" HEAD:main
+          git push https://x-access-token:${GH_PAT}@github.com/${{ github.repository }}.git HEAD:main
