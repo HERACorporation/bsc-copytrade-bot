@@ -2,6 +2,8 @@ import { createServer, type IncomingHttpHeaders, type IncomingMessage, type Serv
 import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { moneyConfig } from '../src/config.ts';
+import { Kv } from '../src/db.ts';
 import { Budget } from '../src/http.ts';
 import worker, { CYCLE_CRON, MONITOR_CRON, handleRequest } from '../src/index.ts';
 import { sendMessage, setCommands, setWebhook } from '../src/telegram/api.ts';
@@ -216,9 +218,14 @@ export async function registerWebhook(env: Env, baseUrl: string, log: (line: str
   }
 }
 
+/** The mode in force: /live and /paper (kept in the database) win over TRADE_MODE. */
+async function tradeMode(env: Env): Promise<'paper' | 'live'> {
+  return moneyConfig(env, await Kv.load(env.DB)).mode;
+}
+
 async function announceStart(env: Env, webhookOk: boolean, log: (line: string) => void): Promise<void> {
   if (!env.TELEGRAM_BOT_TOKEN || !env.TELEGRAM_CHAT_ID) return;
-  const lines = ['🚂 بات روی Railway بالا آمد', `حالت: ${env.TRADE_MODE === 'live' ? 'واقعی (live)' : 'شبیه‌سازی (paper)'}`];
+  const lines = ['🚂 بات روی Railway بالا آمد', `حالت: ${(await tradeMode(env)) === 'live' ? 'واقعی (live)' : 'شبیه‌سازی (paper)'}`];
   if (!webhookOk) lines.push('⚠️ وب‌هوک تلگرام ثبت نشد، پس دستورات کار نمی‌کنند. در Railway ← Settings ← Networking یک دامنه بسازید و لاگ را ببینید.');
   lines.push('برای بررسی اتصال سرویس‌ها /selftest را بفرستید.');
   try {
@@ -269,7 +276,7 @@ export async function startApp(options: AppOptions = {}): Promise<App> {
   log(`database ${location.path}${applied.length > 0 ? `, migrations applied: ${applied.join(', ')}` : ', schema up to date'}`);
 
   // Workers hand every variable and secret to the code in one object; the process environment plays that role here.
-  const env = { ...vars, DB: db } as unknown as Env;
+  const env = { ...vars, DB: db, DB_PERSISTENT: location.persistent ? '1' : '0' } as unknown as Env;
   const tasks = new Tasks();
 
   const server = createServer((req, res) => {
@@ -307,7 +314,7 @@ export async function startApp(options: AppOptions = {}): Promise<App> {
     });
   });
   const port = (server.address() as AddressInfo).port;
-  log(`listening on port ${port}, trade mode ${env.TRADE_MODE === 'live' ? 'live' : 'paper'}`);
+  log(`listening on port ${port}, trade mode ${await tradeMode(env)}`);
 
   const scheduler = options.scheduler === false ? null : startScheduler((scheduledTime) => runTick(env, tasks, scheduledTime, log), { onError: (error) => log(`tick failed: ${errMsg(error)}`) });
 

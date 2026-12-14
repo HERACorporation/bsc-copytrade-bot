@@ -5,16 +5,18 @@ import { signerFactory, type Signer } from '../chain/signer.ts';
 import {
   MAX_UINT, ROUTER, allowanceCalldata, approveCalldata, balanceOfCalldata, buyCalldata, decodeQuote, proceedsFromReceipt, quoteCalldata, sellCalldata,
 } from '../chain/swap.ts';
-import { exec, stmt } from '../db.ts';
+import { TRADE_MODE_KEY, type MoneyConfig } from '../config.ts';
+import { all, exec, stmt } from '../db.ts';
 import { esc, links, price } from '../format.ts';
 import type { D1Stmt, TokenMarket } from '../types.ts';
 import { errMsg } from '../util.ts';
+import { hasKey, walletKey } from './botWallet.ts';
 import { alertOnce, note, type Ctx } from './ctx.ts';
-import { recordBuy, recordClose } from './ledger.ts';
+import { amountText, recordBuy, recordClose } from './ledger.ts';
 import { REASON_FA, msgPositionClosed, tokenLink } from './messages.ts';
 import type { OpenRequest, PositionRow } from './rows.ts';
 
-// REAL-MONEY TRADING. Everything here only runs when TRADE_MODE = "live" and PRIVATE_KEY is set.
+// REAL-MONEY TRADING. New buys only happen in live mode (/live or TRADE_MODE) with a wallet key (/setkey or PRIVATE_KEY).
 // It supports PancakeSwap V2 pools quoted in WBNB (fee-on-transfer safe swap functions), nothing else.
 // State machine of a live position: opening -> open -> closing -> closed (or closed with buy_failed).
 
@@ -25,15 +27,31 @@ const MAX_APPROVE_ATTEMPTS = 3;
 
 const signers = new WeakMap<object, Promise<Signer>>();
 
+async function openSigner(ctx: Ctx): Promise<Signer> {
+  try {
+    const key = await walletKey(ctx);
+    if (!key) throw new Error('no key');
+    return await signerFactory.create(key);
+  } catch {
+    // the library's own error text could quote the key, so it is not passed on
+    alertOnce(ctx, 'wallet-key', '❗ <b>کلید کیف پول ربات در دسترس نیست</b>؛ خرید و فروش واقعی انجام نمی‌شود. کلید همان کیف پول را دوباره با /setkey بفرستید.', 3_600_000);
+    throw new Error('the wallet key is missing or cannot be opened (/setkey)');
+  }
+}
+
 function signerFor(ctx: Ctx): Promise<Signer> {
-  const key = ctx.env.PRIVATE_KEY;
-  if (!key) return Promise.reject(new Error('PRIVATE_KEY is not set'));
   let signer = signers.get(ctx);
   if (!signer) {
-    signer = signerFactory.create(key);
+    signer = openSigner(ctx);
     signers.set(ctx, signer);
   }
   return signer;
+}
+
+/** /paper and /pause sent while this run was already under way still count: they are read again from the database. */
+async function stoppedMeanwhile(ctx: Ctx): Promise<boolean> {
+  const rows = await all<{ key: string; value: string }>(ctx.db, `SELECT key, value FROM kv WHERE key IN (?, 'paused')`, TRADE_MODE_KEY);
+  return rows.some((r) => (r.key === 'paused' ? r.value === '1' : r.value === 'paper'));
 }
 
 /** Transactions can be sent through a separate (private / MEV-protected) RPC. */
@@ -78,11 +96,10 @@ const txLink = (hash: string): string => `<a href="${links.tx(hash)}">تراکن
 export type LiveOpen = { ok: true; action: string } | { ok: false; reason: string };
 
 /** Sends the real buy. The position row is written first so a crash can never leave bought tokens untracked. */
-export async function openLivePosition(ctx: Ctx, req: OpenRequest): Promise<LiveOpen> {
+export async function openLivePosition(ctx: Ctx, req: OpenRequest, money: MoneyConfig = ctx.cfg.money): Promise<LiveOpen> {
   const { signal: s, market: m, security } = req;
-  const money = ctx.cfg.money;
   const rpc = ctx.rpc;
-  if (!ctx.env.PRIVATE_KEY) return { ok: false, reason: 'PRIVATE_KEY تنظیم نشده' };
+  if (!hasKey(ctx)) return { ok: false, reason: 'کیف پول ربات تنظیم نشده (/setkey یا PRIVATE_KEY)' };
   if (!rpc) return { ok: false, reason: 'BSC_RPC_URL تنظیم نشده' };
   if (m.quoteAddress !== WBNB || m.dexId !== 'pancakeswap' || m.labels.some((l) => /v3|v4|infinity/i.test(l))) {
     return { ok: false, reason: 'خرید واقعی فقط برای استخر PancakeSwap V2 با جفت WBNB پشتیبانی می‌شود' };
@@ -92,8 +109,8 @@ export async function openLivePosition(ctx: Ctx, req: OpenRequest): Promise<Live
   let signer: Signer;
   try {
     signer = await signerFor(ctx);
-  } catch (error) {
-    return { ok: false, reason: `کلید خصوصی نامعتبر است (${errMsg(error)})` };
+  } catch {
+    return { ok: false, reason: 'کلید کیف پول ربات خوانده نمی‌شود (/setkey)' };
   }
 
   try {
@@ -113,6 +130,8 @@ export async function openLivePosition(ctx: Ctx, req: OpenRequest): Promise<Live
 
     const bps = Math.min(4000, Math.round((money.slippagePct + security.buyTaxPct) * 100));
     const minOut = (quote * BigInt(10_000 - bps)) / 10_000n;
+
+    if (await stoppedMeanwhile(ctx)) return { ok: false, reason: 'خرید واقعی در همین لحظه با /paper یا /pause متوقف شد' };
 
     const inserted = await exec(
       ctx.db,
@@ -137,8 +156,8 @@ export async function openLivePosition(ctx: Ctx, req: OpenRequest): Promise<Live
       return { ok: false, reason: `خرید واقعی ارسال نشد: ${errMsg(error).slice(0, 120)}` };
     }
     await exec(ctx.db, `UPDATE positions SET buy_tx = ?, tx_sent_at = ? WHERE token = ? AND mode = 'live' AND status = 'opening'`, hash, ctx.now, m.address);
-    recordBuy(ctx, 'live', money.buyBnb);
-    return { ok: true, action: `خرید <b>واقعی</b> ارسال شد: ${money.buyBnb} BNB — ${txLink(hash)} (پس از تأیید اعلام می‌شود)` };
+    recordBuy(ctx, 'live', money.buyBnb, money.buyUsd ?? money.buyBnb * req.bnbUsd);
+    return { ok: true, action: `خرید <b>واقعی</b> ارسال شد: ${amountText(money)} — ${txLink(hash)} (پس از تأیید اعلام می‌شود)` };
   } catch (error) {
     return { ok: false, reason: `خرید واقعی انجام نشد: ${errMsg(error).slice(0, 120)}` };
   }
@@ -208,7 +227,7 @@ function closeLive(ctx: Ctx, p: PositionRow, m: TokenMarket | undefined, proceed
       last, proceedsBnb, pnlPct, pnlBnb, reason, ctx.now, p.id,
     ),
   );
-  if (pnlBnb !== null) recordClose(ctx, 'live', pnlBnb);
+  if (pnlBnb !== null) recordClose(ctx, 'live', pnlBnb, p.bnb_usd);
   ctx.out.push(msgPositionClosed({ ...p, status: 'closed', last_price_usd: last, pnl_pct: pnlPct, pnl_bnb: pnlBnb, close_reason: reason, closed_at: ctx.now }, ctx.now));
 }
 

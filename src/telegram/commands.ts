@@ -1,13 +1,15 @@
 import { PANCAKE_V2_ROUTER, TRANSFER_TOPIC } from '../chain/constants.ts';
 import { addressToTopic } from '../chain/abi.ts';
 import { signerFactory } from '../chain/signer.ts';
-import { FILTER_DEFAULTS, isFilterKey, resetOverrides, saveOverride, type FilterKey } from '../config.ts';
+import { FILTER_DEFAULTS, isFilterKey, isMoneyKey, resetOverrides, saveOverride, type FilterKey } from '../config.ts';
+import { hasKey, keySource, walletKey } from '../core/botWallet.ts';
 import { runJob, type Ctx } from '../core/ctx.ts';
+import { bnbPrice } from '../core/ledger.ts';
 import { closedLine, buildReport, positionLine } from '../core/report.ts';
 import type { PositionRow, SignalRow, WalletRowFull } from '../core/rows.ts';
 import { makeMobula } from '../core/wallets.ts';
 import { tokenLink } from '../core/messages.ts';
-import type { TokenRow } from '../core/tokens.ts';
+import { parseJsonArray, type TokenRow } from '../core/tokens.ts';
 import { all, exec, one } from '../db.ts';
 import { dur, esc, links, localTime, pct, price, short, usd } from '../format.ts';
 import { checkSecurity } from '../sources/security.ts';
@@ -20,12 +22,18 @@ import { trendingTokens } from '../sources/geckoterminal.ts';
 import { makeDextools } from '../sources/dextools.ts';
 import type { Env } from '../types.ts';
 import { errMsg, isAddress, lc, utcDay } from '../util.ts';
+import { Budget } from '../http.ts';
+import { deleteMessage } from './api.ts';
+import {
+  awaitingKey, cancelKeyPrompt, confirmLive, goLive, goPaper, latinDigits, looksLikeSecret, modeText, moneyBlock, moneyLines, myWallet, receiveKey, removeKey,
+  resetMoney, setKey, setMoney, straySecret, type Incoming,
+} from './control.ts';
 
 export interface TelegramUpdate {
-  message?: { chat?: { id?: number | string }; text?: string };
+  message?: { message_id?: number; chat?: { id?: number | string; type?: string }; text?: string };
 }
 
-type Handler = (ctx: Ctx, args: string[]) => Promise<string | string[]>;
+type Handler = (ctx: Ctx, args: string[], msg: Incoming) => Promise<string | string[]>;
 
 export const COMMAND_MENU: { command: string; description: string }[] = [
   { command: 'status', description: 'وضعیت ربات و سرویس‌ها' },
@@ -33,9 +41,14 @@ export const COMMAND_MENU: { command: string; description: string }[] = [
   { command: 'wallets', description: 'واچ‌لیست کیف پول‌ها' },
   { command: 'rejected', description: 'کیف پول‌های ردشده و دلیل‌شان' },
   { command: 'tokens', description: 'توکن‌هایی که از فیلتر عبور کردند' },
+  { command: 'rejected_tokens', description: 'توکن‌های ردشده و دلیل‌شان' },
   { command: 'positions', description: 'موقعیت‌های باز و بسته' },
   { command: 'signals', description: 'آخرین سیگنال‌ها' },
-  { command: 'filters', description: 'فیلترها و مقدار فعلی' },
+  { command: 'filters', description: 'مبلغ خرید، تعداد معامله و فیلترها' },
+  { command: 'mywallet', description: 'کیف پول ربات و موجودی' },
+  { command: 'setkey', description: 'ثبت private key کیف پول ربات' },
+  { command: 'live', description: 'معامله‌ی واقعی (با تأیید)' },
+  { command: 'paper', description: 'برگشت به شبیه‌سازی' },
   { command: 'pause', description: 'توقف باز کردن موقعیت جدید' },
   { command: 'resume', description: 'ادامه‌ی کپی‌ترید' },
   { command: 'selftest', description: 'تست اتصال به همه‌ی سرویس‌ها' },
@@ -51,6 +64,7 @@ const HELP = [
   '/wallets — واچ‌لیست · <code>/wallet 0x…</code> جزئیات یک کیف پول',
   '/rejected — کیف پول‌های ردشده و دلیل دقیق ردشدن هرکدام',
   '/tokens — توکن‌هایی که از فیلتر مرحله ۱ عبور کردند',
+  '/rejected_tokens — توکن‌های ردشده و دلیل دقیق ردشدن هرکدام',
   '/positions — موقعیت‌های باز و آخرین بسته‌شده‌ها',
   '/signals — آخرین خریدهای کیف پول‌های واچ‌لیست',
   '',
@@ -60,9 +74,14 @@ const HELP = [
   '<code>/close ID</code> بستن دستی موقعیت · <code>/close all</code> بستن همه',
   '/pause — باز نشدن موقعیت جدید · /resume — ادامه',
   '',
+  '<b>پول واقعی</b> (فقط در چت خصوصی)',
+  '/setkey — ثبت private key · /mywallet — آدرس و موجودی · /removekey — پاک کردن کلید',
+  '/live — معامله‌ی واقعی (با تأیید) · /paper — برگشت به شبیه‌سازی',
+  '<code>/set BUY_AMOUNT_USD 10</code> مبلغ خرید هر ارز · <code>/set MAX_OPEN_POSITIONS 3</code> معامله‌ی هم‌زمان',
+  '',
   '<b>فیلترها</b>',
-  '/filters — همه‌ی آستانه‌ها',
-  '<code>/set NAME VALUE</code> تغییر یک آستانه · <code>/reset [NAME]</code> بازگشت به پیش‌فرض',
+  '/filters — مبلغ خرید، تعداد معامله و همه‌ی آستانه‌ها',
+  '<code>/set NAME VALUE</code> تغییر یک مقدار · <code>/reset [NAME]</code> بازگشت به پیش‌فرض',
   '',
   '/selftest — بررسی اتصال به DexTrading، DexScreener، DexPaprika، GeckoTerminal، GoPlus، honeypot.is و RPC (Mobula اختیاری)',
 ].join('\n');
@@ -84,8 +103,8 @@ async function status(ctx: Ctx): Promise<string> {
   const pending = (await one<{ n: number }>(ctx.db, `SELECT COUNT(*) AS n FROM signals WHERE state = 'pending'`))?.n ?? 0;
 
   const lines = ['🩺 <b>وضعیت سیستم</b>'];
-  lines.push(`حالت معامله: <b>${money.mode === 'live' ? '⚠️ واقعی (live)' : 'شبیه‌سازی (paper)'}</b>${ctx.kv.get('paused') === '1' ? ' · ⏸ متوقف' : ''}`);
-  lines.push(`مبلغ هر خرید ${money.buyBnb} BNB · حداکثر ${money.maxOpen} موقعیت · سقف خرید روزانه ${money.maxDailyBuyBnb} BNB · سقف ضرر روزانه ${money.dailyLossLimitBnb} BNB`);
+  lines.push(`حالت معامله: <b>${modeText(money.mode)}</b>${ctx.kv.get('paused') === '1' ? ' · ⏸ متوقف' : ''}`);
+  lines.push(...moneyLines(money, await bnbPrice(ctx)));
   lines.push('');
   lines.push(`⏱ مانیتور (هر دقیقه): ${ago(ctx, 'run:monitor:at')} · چرخه‌ی ۱۰ دقیقه‌ای: ${ago(ctx, 'run:cycle:at')}`);
   for (const job of ['monitor', 'cycle']) {
@@ -113,7 +132,7 @@ async function status(ctx: Ctx): Promise<string> {
   }
   const missing: string[] = [];
   if (!ctx.env.BSC_RPC_URL) missing.push('BSC_RPC_URL (بدون آن مانیتور کیف پول‌ها کار نمی‌کند)');
-  if (money.mode === 'live' && !ctx.env.PRIVATE_KEY) missing.push('PRIVATE_KEY (برای حالت live)');
+  if (money.mode === 'live' && !hasKey(ctx)) missing.push('کیف پول ربات برای حالت live: /setkey (یا PRIVATE_KEY سرور)');
   if (missing.length > 0) lines.push('', '❗ تنظیم نشده:', ...missing.map((m) => `• ${m}`));
   return lines.join('\n');
 }
@@ -150,8 +169,13 @@ async function rejected(ctx: Ctx, args: string[]): Promise<string[]> {
     const stats = w.win_rate === null ? '' : ` · Win ${(w.win_rate * 100).toFixed(0)}% · PnL ${usd(w.realized_pnl_usd ?? 0)} · ${w.closed_tokens ?? 0} توکن`;
     return [`${walletLink(w.address)} (${w.source}${w.analyzed_at ? `, ${dur(ctx.now - w.analyzed_at)} پیش` : ''}) — امتیاز ${w.score}${stats}`, ...reasons.slice(0, 4).map((r) => `   • ${esc(r.slice(0, 140))}`)].join('\n');
   });
+  return splitBlocks(`🚫 <b>آخرین کیف پول‌های ردشده</b> (${rows.length}) — هر کدام با دلیل دقیق. برای نرم‌تر کردن یک قانون: <code>/set NAME VALUE</code> (فهرست: /filters)`, blocks);
+}
+
+/** A header and list blocks as messages under the Telegram limit; a block is never cut in two. */
+function splitBlocks(header: string, blocks: string[]): string[] {
   const out: string[] = [];
-  let current = [`🚫 <b>آخرین کیف پول‌های ردشده</b> (${rows.length}) — هر کدام با دلیل دقیق. برای نرم‌تر کردن یک قانون: <code>/set NAME VALUE</code> (فهرست: /filters)`];
+  let current = [header];
   for (const block of blocks) {
     if ((current.join('\n\n') + block).length > 3500) {
       out.push(current.join('\n\n'));
@@ -165,7 +189,7 @@ async function rejected(ctx: Ctx, args: string[]): Promise<string[]> {
 
 async function walletDetail(ctx: Ctx, args: string[]): Promise<string> {
   const address = lc(args[0] ?? '');
-  if (!isAddress(address)) return 'آدرس معتبر بدهید: <code>/wallet 0x…</code>';
+  if (!isAddress(address)) return 'آدرس معتبر بدهید: <code>/wallet 0x…</code> (کیف پول خود ربات: /mywallet)';
   const w = await one<WalletRowFull>(ctx.db, 'SELECT * FROM wallets WHERE address = ?', address);
   if (!w) return 'این کیف پول در دیتابیس نیست.';
   const hits = (await one<{ n: number }>(ctx.db, 'SELECT COUNT(*) AS n FROM wallet_hits WHERE wallet = ?', address))?.n ?? 0;
@@ -221,11 +245,24 @@ async function muteWallet(ctx: Ctx, args: string[], mute: boolean): Promise<stri
 
 // ---------------------------------------------------------------- tokens, positions, signals
 
+/** The tokens the stage-1 security check turned away lately, each with the exact reasons. */
+async function rejectedTokens(ctx: Ctx, args: string[]): Promise<string[]> {
+  const n = Math.min(30, Math.max(1, Number(args[0]) || 10));
+  const rows = await all<TokenRow>(ctx.db, `SELECT * FROM tokens WHERE status = 'rejected' ORDER BY last_checked_at DESC LIMIT ?`, n);
+  if (rows.length === 0) return ['هنوز توکنی رد نشده است.'];
+  const blocks = rows.map((t) => {
+    const stats = `$${price(t.price_usd ?? 0)} · 1h ${pct(t.change_h1 ?? 0)} · 24h ${pct(t.change_h24 ?? 0)} · نقدینگی ${usd(t.liquidity_usd ?? 0)}`;
+    const reasons = parseJsonArray(t.reasons).slice(0, 6).map((r) => `   • ${esc(r.slice(0, 140))}`);
+    return [`${tokenLink(t.symbol, t.address)} (${dur(ctx.now - t.last_checked_at)} پیش) — ${stats}`, ...reasons].join('\n');
+  });
+  return splitBlocks(`🚫 <b>آخرین توکن‌های ردشده</b> (${rows.length}) — هر کدام با دلیل دقیق. برای تغییر آستانه‌ها: <code>/set NAME VALUE</code> (گروه «امنیت توکن» در /filters)`, blocks);
+}
+
 async function tokens(ctx: Ctx): Promise<string> {
   const rows = await all<TokenRow>(ctx.db, `SELECT * FROM tokens WHERE status = 'passed' ORDER BY last_checked_at DESC LIMIT 12`);
   const rejected = (await one<{ n: number }>(ctx.db, `SELECT COUNT(*) AS n FROM tokens WHERE status = 'rejected' AND last_checked_at > ?`, ctx.now - 86_400_000))?.n ?? 0;
-  if (rows.length === 0) return `هنوز توکنی از فیلتر مرحله ۱ عبور نکرده (${rejected} توکن در ۲۴ ساعت گذشته رد شد).`;
-  const lines = [`🔎 <b>توکن‌هایی که از فیلتر عبور کردند</b> (${rejected} توکن در ۲۴ ساعت گذشته رد شد)`];
+  if (rows.length === 0) return `هنوز توکنی از فیلتر مرحله ۱ عبور نکرده (${rejected} توکن در ۲۴ ساعت گذشته رد شد — فهرست: /rejected_tokens).`;
+  const lines = [`🔎 <b>توکن‌هایی که از فیلتر عبور کردند</b> (${rejected} توکن در ۲۴ ساعت گذشته رد شد — فهرست: /rejected_tokens)`];
   for (const t of rows) {
     lines.push(
       `• ${tokenLink(t.symbol, t.address)} · $${price(t.price_usd ?? 0)} · 1h ${pct(t.change_h1 ?? 0)} · 24h ${pct(t.change_h24 ?? 0)} · نقدینگی ${usd(t.liquidity_usd ?? 0)} · ${dur(ctx.now - t.last_checked_at)} پیش`,
@@ -292,7 +329,7 @@ const GROUPS: { title: string; keys: FilterKey[] }[] = [
 
 async function filters(ctx: Ctx): Promise<string[]> {
   const out: string[] = [];
-  let current = ['🎛 <b>فیلترها</b> (✏️ = تغییر داده‌شده · <code>/set NAME VALUE</code> · مقدار ۰ در حدّهای «حداکثر» یعنی خاموش)'];
+  let current = ['🎛 <b>فیلترها</b> (✏️ = تغییر داده‌شده · <code>/set NAME VALUE</code> · مقدار ۰ در حدّهای «حداکثر» یعنی خاموش)', ...(await moneyBlock(ctx))];
   for (const g of GROUPS) {
     const block = [`\n<b>${g.title}</b>`];
     for (const key of g.keys) {
@@ -309,21 +346,23 @@ async function filters(ctx: Ctx): Promise<string[]> {
   return out;
 }
 
-async function setFilter(ctx: Ctx, args: string[]): Promise<string> {
+async function setFilter(ctx: Ctx, args: string[], msg: Incoming): Promise<string> {
   const key = (args[0] ?? '').toUpperCase();
-  const value = Number(args[1]);
+  if (isMoneyKey(key)) return setMoney(ctx, key, args[1], msg);
+  const value = Number(latinDigits(args[1] ?? ''));
   if (!isFilterKey(key)) return 'نام فیلتر نامعتبر است. لیست: /filters';
   if (!Number.isFinite(value) || value < 0 || args[1] === undefined || args[1] === '') return 'مقدار باید یک عدد صفر یا مثبت باشد. مثال: <code>/set MIN_WIN_RATE_PCT 60</code>';
   saveOverride(ctx.kv, key, value);
   return `✅ <code>${key}</code> = <b>${value}</b> (پیش‌فرض ${FILTER_DEFAULTS[key]}). از اجرای بعدی اعمال می‌شود.`;
 }
 
-async function resetFilter(ctx: Ctx, args: string[]): Promise<string> {
+async function resetFilter(ctx: Ctx, args: string[], msg: Incoming): Promise<string> {
   const key = (args[0] ?? '').toUpperCase();
   if (key === '') {
     resetOverrides(ctx.kv);
-    return '♻️ همه‌ی فیلترها به مقدار پیش‌فرض برگشتند.';
+    return '♻️ همه‌ی فیلترها به مقدار پیش‌فرض برگشتند. (مبلغ خرید و سقف‌ها دست نخوردند.)';
   }
+  if (isMoneyKey(key)) return resetMoney(ctx, key, msg);
   if (!isFilterKey(key)) return 'نام فیلتر نامعتبر است. لیست: /filters';
   resetOverrides(ctx.kv, key);
   return `♻️ <code>${key}</code> به پیش‌فرض (${FILTER_DEFAULTS[key]}) برگشت.`;
@@ -421,13 +460,16 @@ async function selftest(ctx: Ctx): Promise<string> {
     });
   } else lines.push('❌ RPC: BSC_RPC_URL تنظیم نشده');
 
-  if (ctx.env.PRIVATE_KEY) {
-    await check('کیف پول ربات (PRIVATE_KEY)', async () => {
-      const signer = await signerFactory.create(ctx.env.PRIVATE_KEY!);
+  const source = keySource(ctx);
+  if (source) {
+    await check(`کیف پول ربات (${source === 'telegram' ? 'کلید ثبت‌شده در تلگرام' : 'PRIVATE_KEY'})`, async () => {
+      const key = await walletKey(ctx).catch(() => null);
+      const signer = key ? await signerFactory.create(key).catch(() => null) : null;
+      if (!signer) throw new Error('کلید خوانده نمی‌شود (دوباره /setkey)');
       const bal = ctx.rpc ? Number(await ctx.rpc.getBalance(signer.address)) / 1e18 : null;
       return `${short(signer.address)}${bal === null ? '' : ` · موجودی ${bal.toFixed(4)} BNB`}`;
     });
-  } else lines.push(`➖ PRIVATE_KEY: تنظیم نشده ${ctx.cfg.money.mode === 'live' ? '(برای حالت live لازم است!)' : '(در حالت شبیه‌سازی لازم نیست)'}`);
+  } else lines.push(`➖ کیف پول ربات: تنظیم نشده، /setkey یا PRIVATE_KEY ${ctx.cfg.money.mode === 'live' ? '(برای حالت live لازم است!)' : '(در حالت شبیه‌سازی لازم نیست)'}`);
   if (lines.some((l) => /429|rate limited/i.test(l))) {
     lines.push('', 'ℹ️ ۴۲۹ یعنی سرویس به‌خاطر تعداد درخواست محدود کرده. روی Cloudflare Workers آی‌پی خروجی بین چند Worker مشترک است (حدس، تأییدنشده). ربات هر سرویس ۴۲۹‌دار را چند دقیقه استراحت می‌دهد (هر بار دو برابر) و برای قیمت از DexPaprika کمک می‌گیرد.');
   }
@@ -456,12 +498,19 @@ const HANDLERS: Record<string, Handler> = {
   mute: (ctx, a) => muteWallet(ctx, a, true),
   unmute: (ctx, a) => muteWallet(ctx, a, false),
   tokens: (ctx) => tokens(ctx),
+  rejected_tokens: (ctx, a) => rejectedTokens(ctx, a),
   positions: (ctx) => positions(ctx),
   signals: (ctx) => signals(ctx),
   close: (ctx, a) => closePosition(ctx, a),
   filters: (ctx) => filters(ctx),
-  set: (ctx, a) => setFilter(ctx, a),
-  reset: (ctx, a) => resetFilter(ctx, a),
+  set: (ctx, a, msg) => setFilter(ctx, a, msg),
+  reset: (ctx, a, msg) => resetFilter(ctx, a, msg),
+  setkey: (ctx, a, msg) => setKey(ctx, a, msg),
+  removekey: (ctx, _a, msg) => removeKey(ctx, msg),
+  mywallet: (ctx) => myWallet(ctx),
+  live: (ctx, _a, msg) => goLive(ctx, msg),
+  confirm_live: (ctx, _a, msg) => confirmLive(ctx, msg),
+  paper: (ctx) => goPaper(ctx),
   pause: async (ctx) => {
     ctx.kv.set('paused', '1');
     return '⏸ کپی‌ترید متوقف شد: خریدها همچنان رصد و اعلام می‌شوند اما موقعیت جدیدی باز نمی‌شود (موقعیت‌های فعلی طبق قوانین خروج بسته می‌شوند). ادامه: /resume';
@@ -481,13 +530,17 @@ export function parseCommand(text: string): { command: string; args: string[] } 
   return command ? { command, args: parts.slice(1) } : null;
 }
 
-export async function dispatch(ctx: Ctx, text: string): Promise<string[]> {
+export async function dispatch(ctx: Ctx, text: string, msg: Incoming): Promise<string[]> {
   const parsed = parseCommand(text);
-  if (!parsed) return [];
-  const handler = HANDLERS[parsed.command];
-  if (!handler) return ['دستور ناشناخته است. راهنما: /help'];
   try {
-    const reply = await handler(ctx, parsed.args);
+    // after /setkey the next plain message is the key; any other command cancels that
+    if (!parsed && awaitingKey(ctx)) return [await receiveKey(ctx, text, msg)];
+    if (parsed?.command !== 'setkey' && looksLikeSecret(text)) return [await straySecret(msg)];
+    if (!parsed) return [];
+    if (parsed.command !== 'setkey') cancelKeyPrompt(ctx);
+    const handler = HANDLERS[parsed.command];
+    if (!handler) return ['دستور ناشناخته است. راهنما: /help'];
+    const reply = await handler(ctx, parsed.args, msg);
     return Array.isArray(reply) ? reply : [reply];
   } catch (error) {
     return [`⚠️ دستور انجام نشد: <code>${esc(errMsg(error).slice(0, 200))}</code>`];
@@ -496,15 +549,24 @@ export async function dispatch(ctx: Ctx, text: string): Promise<string[]> {
 
 /** Entry point for a Telegram update. Only the configured chat is answered; everyone else is ignored. */
 export async function handleUpdate(env: Env, update: TelegramUpdate, now: number = Date.now()): Promise<void> {
-  const text = update.message?.text?.trim();
-  const chat = update.message?.chat?.id;
+  const message = update.message;
+  const text = message?.text?.trim();
+  const chat = message?.chat?.id;
   if (!text || chat === undefined || !env.TELEGRAM_CHAT_ID || String(chat) !== String(env.TELEGRAM_CHAT_ID)) return;
+  const id = message?.message_id;
+  let erased: Promise<boolean> | undefined;
+  const msg: Incoming = {
+    privateChat: message?.chat?.type === 'private',
+    erase: () => (erased ??= id === undefined ? Promise.resolve(false) : deleteMessage(env, new Budget(3), String(chat), id)),
+  };
+  // A key leaves the chat before anything else happens, so that a database problem cannot keep it there.
+  if (looksLikeSecret(text)) await msg.erase();
   await runJob(
     env,
     'command',
     0,
     async (ctx) => {
-      for (const message of await dispatch(ctx, text)) ctx.out.push(message);
+      for (const reply of await dispatch(ctx, text, msg)) ctx.out.push(reply);
     },
     now,
   );

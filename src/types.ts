@@ -29,7 +29,8 @@ export interface Env {
   DEXTOOLS_API_KEY?: string;
   DEXPAPRIKA_API_KEY?: string; // optional free key from console.dexpaprika.com: its allowance is per key, not per (shared) IP
   DEXTOOLS_PLAN?: string; // trial | standard | advanced | partner
-  PRIVATE_KEY?: string;
+  PRIVATE_KEY?: string; // the wallet can also be given in Telegram with /setkey
+  DB_PERSISTENT?: string; // set by the Railway wrapper: '0' = the database is lost at the next deploy
   TX_RPC_URL?: string; // optional private / MEV-protected RPC used only to send transactions
   // vars (wrangler.toml)
   TRADE_MODE?: string;

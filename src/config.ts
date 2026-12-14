@@ -112,6 +112,46 @@ export interface MoneyConfig {
   slippagePct: number;
   maxGasGwei: number;
   gasReserveBnb: number;
+  // amounts set from Telegram, in US dollars. null = not set: the BNB value above (server setting) applies
+  buyUsd: number | null;
+  maxDailyBuyUsd: number | null;
+  dailyLossLimitUsd: number | null;
+}
+
+// Money settings that can also be changed from Telegram with /set NAME VALUE (private chat only).
+export const MONEY_SETTINGS = {
+  BUY_AMOUNT_USD: { field: 'buyUsd', min: 1, max: 10_000, whole: false },
+  MAX_OPEN_POSITIONS: { field: 'maxOpen', min: 1, max: 25, whole: true },
+  MAX_DAILY_BUY_USD: { field: 'maxDailyBuyUsd', min: 1, max: 100_000, whole: false },
+  DAILY_LOSS_LIMIT_USD: { field: 'dailyLossLimitUsd', min: 0, max: 100_000, whole: false }, // 0 = off
+} as const;
+
+export type MoneyKey = keyof typeof MONEY_SETTINGS;
+export type MoneyOverrides = Partial<Record<MoneyKey, number>>;
+
+export const MONEY_KEY = 'money'; // kv: the amounts set from Telegram (JSON)
+export const TRADE_MODE_KEY = 'trade_mode'; // kv: set by /confirm_live and /paper; wins over TRADE_MODE of the server
+
+export function isMoneyKey(key: string): key is MoneyKey {
+  return Object.prototype.hasOwnProperty.call(MONEY_SETTINGS, key);
+}
+
+export function validMoney(key: MoneyKey, value: unknown): value is number {
+  const rule = MONEY_SETTINGS[key];
+  return typeof value === 'number' && value >= rule.min && value <= rule.max && (!rule.whole || Number.isInteger(value));
+}
+
+export function parseMoneyOverrides(raw: string | undefined): MoneyOverrides {
+  if (!raw) return {};
+  try {
+    const out: MoneyOverrides = {};
+    for (const [key, value] of Object.entries(JSON.parse(raw) as Record<string, unknown>)) {
+      if (isMoneyKey(key) && validMoney(key, value)) out[key] = value;
+    }
+    return out;
+  } catch {
+    return {};
+  }
 }
 
 export interface Limits {
@@ -136,6 +176,34 @@ export function moneyFromEnv(env: Env): MoneyConfig {
     slippagePct: num(env.SLIPPAGE_PCT, 12),
     maxGasGwei: num(env.MAX_GAS_GWEI, 3),
     gasReserveBnb: 0.003,
+    buyUsd: null,
+    maxDailyBuyUsd: null,
+    dailyLossLimitUsd: null,
+  };
+}
+
+/** The server settings with everything that was changed from Telegram on top. */
+export function moneyConfig(env: Env, kv: Kv): MoneyConfig {
+  const money = moneyFromEnv(env);
+  const mode = kv.get(TRADE_MODE_KEY);
+  if (mode === 'live' || mode === 'paper') money.mode = mode;
+  for (const [key, value] of Object.entries(parseMoneyOverrides(kv.get(MONEY_KEY)))) {
+    money[MONEY_SETTINGS[key as MoneyKey].field] = value;
+  }
+  return money;
+}
+
+export const usesDollars = (m: MoneyConfig): boolean => m.buyUsd !== null || m.maxDailyBuyUsd !== null || m.dailyLossLimitUsd !== null;
+
+/** The same settings with the dollar amounts turned into BNB at this price. null = dollar amounts are set but the price is unknown. */
+export function moneyInBnb(m: MoneyConfig, bnbUsd: number | null): MoneyConfig | null {
+  if (!usesDollars(m)) return m;
+  if (bnbUsd === null || !(bnbUsd > 0)) return null;
+  return {
+    ...m,
+    buyBnb: m.buyUsd === null ? m.buyBnb : m.buyUsd / bnbUsd,
+    maxDailyBuyBnb: m.maxDailyBuyUsd === null ? m.maxDailyBuyBnb : m.maxDailyBuyUsd / bnbUsd,
+    dailyLossLimitBnb: m.dailyLossLimitUsd === null ? m.dailyLossLimitBnb : m.dailyLossLimitUsd / bnbUsd,
   };
 }
 
@@ -160,7 +228,7 @@ export function parseOverrides(raw: string | undefined): Partial<Filters> {
 export function buildConfig(env: Env, kv: Kv): Config {
   return {
     filters: { ...FILTER_DEFAULTS, ...parseOverrides(kv.get('filters')) },
-    money: moneyFromEnv(env),
+    money: moneyConfig(env, kv),
     limits: {
       subrequests: Math.max(5, num(env.SUBREQUEST_LIMIT, 42)),
       dbQueries: Math.max(5, num(env.D1_QUERY_LIMIT, 45)),

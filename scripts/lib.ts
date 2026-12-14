@@ -48,8 +48,8 @@ export function validateEnv(env: Env, tradeMode: string): Validation {
   }
   const key = clean(env.PRIVATE_KEY);
   if (key && !/^(0x)?[0-9a-fA-F]{64}$/.test(key)) errors.push('PRIVATE_KEY must be 64 hex characters (with or without 0x)');
-  if (tradeMode === 'live' && !key) warnings.push('TRADE_MODE is "live" but PRIVATE_KEY is not set: no real trade can be made');
-  if (tradeMode !== 'live' && key) warnings.push('PRIVATE_KEY is set but TRADE_MODE is "paper": the key is uploaded but never used');
+  if (tradeMode === 'live' && !key) warnings.push('TRADE_MODE is "live" but PRIVATE_KEY is not set: no real trade can be made until a key is given with /setkey');
+  if (tradeMode !== 'live' && key) warnings.push('PRIVATE_KEY is set but TRADE_MODE is "paper": the key is uploaded but never used unless live mode is confirmed with /live');
   return { errors, warnings };
 }
 

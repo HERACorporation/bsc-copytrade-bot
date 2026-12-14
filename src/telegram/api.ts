@@ -61,6 +61,16 @@ export async function sendMessage(env: Env, budget: Budget, text: string, chatId
   }
 }
 
+/** Removes one message from a chat (used for a message that carries a private key). false = it may still be there. */
+export async function deleteMessage(env: Env, budget: Budget, chatId: string, messageId: number): Promise<boolean> {
+  try {
+    const answer = await post(env, budget, 'deleteMessage', { chat_id: chatId, message_id: messageId });
+    return answer?.ok === true;
+  } catch {
+    return false;
+  }
+}
+
 export async function setWebhook(env: Env, budget: Budget, url: string, secret: string): Promise<void> {
   await post(env, budget, 'setWebhook', {
     url,

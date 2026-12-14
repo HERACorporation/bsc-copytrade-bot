@@ -19,9 +19,10 @@ database_name = "copytrade-db"
 database_id = "00000000-0000-0000-0000-000000000000"
 migrations_dir = "migrations"
 
-# Money settings live here (git-tracked on purpose). They cannot be changed from Telegram.
+# Server defaults for the money settings. The mode, the amount per buy, the number of open trades and the daily limits
+# can also be changed from Telegram (/live, /paper, /set BUY_AMOUNT_USD ...): what is set there wins over these values.
 [vars]
-TRADE_MODE = "paper"            # "paper" (simulated) or "live" (real money, needs PRIVATE_KEY)
+TRADE_MODE = "paper"            # "paper" (simulated) or "live" (real money, needs a wallet key)
 BUY_AMOUNT_BNB = "0.01"         # size of every copy buy
 MAX_OPEN_POSITIONS = "5"        # live positions at the same time
 MAX_DAILY_BUY_BNB = "0.05"      # total live buys per UTC day

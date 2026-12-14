@@ -13,7 +13,7 @@
 ## ⚠️ هم‌زمان فقط یکی روشن باشد
 
 - وب‌هوک تلگرام فقط یک آدرس دارد؛ هر کدام آخر ثبت کند، می‌برد.
-- دیتابیس‌ها جدا هستند. در حالت `live` اگر هر دو با یک `PRIVATE_KEY` روشن باشند ممکن است یک توکن دو بار خریده شود.
+- دیتابیس‌ها جدا هستند. در حالت `live` اگر هر دو با یک کیف پول روشن باشند ممکن است یک توکن دو بار خریده شود.
 - **قبل از رفتن به Railway:** در `live` همه‌ی پوزیشن‌های باز را ببندید (`/close all`)؛ دیتابیس جدید از آن‌ها خبر ندارد. داده‌ی D1 به Railway منتقل نمی‌شود و بات واچ‌لیست را از نو می‌سازد.
 - Worker را خاموش کنید: Cloudflare ← Workers & Pages ← `bsc-copytrade-bot` ← Settings ← Triggers ← هر دو Cron را حذف کنید (یا Worker را پاک کنید). فقط برداشتن دیپلوی از GitHub، Worker را که الان روشن است خاموش نمی‌کند.
 - در GitHub: Settings ← Secrets and variables ← Actions ← **Variables** ← `CLOUDFLARE_DEPLOY` = `off`. تا وقتی این متغیر هست، با هر push فقط typecheck و تست‌ها اجرا می‌شوند و وب‌هوک به Cloudflare برنمی‌گردد. برای برگشتن به Cloudflare متغیر را پاک کنید.
@@ -29,7 +29,7 @@
    |---|---|
    | لازم | `TELEGRAM_BOT_TOKEN`، `TELEGRAM_CHAT_ID`، `TELEGRAM_WEBHOOK_SECRET`، `BSC_RPC_URL` |
    | اختیاری | `MOBULA_API_KEY`، `DEXTOOLS_API_KEY`، `DEXTOOLS_PLAN`، `DEXPAPRIKA_API_KEY`، `TX_RPC_URL` |
-   | فقط برای live | `PRIVATE_KEY` |
+   | کیف پول live | از تلگرام با `/setkey`، یا متغیر `PRIVATE_KEY` |
    | پول | `TRADE_MODE`، `BUY_AMOUNT_BNB`، `MAX_OPEN_POSITIONS`، `MAX_DAILY_BUY_BNB`، `DAILY_LOSS_LIMIT_BNB`، `SLIPPAGE_PCT`، `MAX_GAS_GWEI`، `TZ_OFFSET_MIN` |
    | توصیه‌شده | `RAILWAY_DEPLOYMENT_DRAINING_SECONDS` = `30` |
 
@@ -40,7 +40,7 @@
 
 ## نکته‌ها
 
-- **Volume ضروری است.** بدون Volume فایل دیتابیس با هر دیپلوی پاک می‌شود. در `TRADE_MODE=live` بات بدون Volume اصلاً بالا نمی‌آید (وگرنه پوزیشن‌های باز فراموش می‌شدند).
+- **Volume ضروری است.** بدون Volume فایل دیتابیس (و کلیدی که با `/setkey` داده‌اید) با هر دیپلوی پاک می‌شود. در `TRADE_MODE=live` بات بدون Volume اصلاً بالا نمی‌آید (وگرنه پوزیشن‌های باز فراموش می‌شدند) و `/live` هم بدون آن قبول نمی‌کند.
 - فقط **یک replica** (پیش‌فرض). SQLite روی یک Volume برای چند نمونه‌ی هم‌زمان ساخته نشده است.
 - به‌روزرسانی مثل قبل است (push یا zip)؛ Railway با هر push دوباره می‌سازد. فرآیند `Unzip.yml` تغییری نکرده است.
 - لاگ هر اجرا یک خط JSON است (`job`، `ms`، `subrequests`، `d1`، `notes`) و در Railway ← Deployments ← View logs دیده می‌شود.

@@ -8,7 +8,7 @@ import { Budget } from '../src/http.ts';
 import { copyTraders, parseTrader } from '../src/sources/dextrading.ts';
 import { addressFlags, screenAddress } from '../src/sources/goplusAddress.ts';
 import { handleUpdate } from '../src/telegram/commands.ts';
-import { DAY, WALLET, addr, dexTrader, goplusAddress } from './helpers/fixtures.ts';
+import { DAY, WALLET, addr, dexTrader, goplusAddress, goplusOk } from './helpers/fixtures.ts';
 import { World } from './helpers/world.ts';
 
 const NOW = Date.now();
@@ -196,6 +196,34 @@ test('/rejected lists the turned-away wallets with every reason, newest first', 
   assert.match(text, /whale or insider scale/);
   assert.ok(text.includes(scalper) && text.includes(whale), 'both wallets are linked');
   assert.equal((await say('/rejected 1')).split('\n\n').length, 2, 'the count limits the list: a header and one wallet');
+});
+
+test('/rejected_tokens lists the tokens the security check turned away, with the reasons', async () => {
+  assert.match(await say('/rejected_tokens'), /هنوز توکنی رد نشده/);
+  const trap = addr(0x601);
+  const taxed = addr(0x602);
+  w.pairs.set(trap, { symbol: 'TRAP<&>' });
+  w.pairs.set(taxed, { symbol: 'TAXED' });
+  w.trending = [trap, taxed];
+  w.goplus = (t) => goplusOk(t, t === trap ? { is_honeypot: '1' } : { sell_tax: '0.5' });
+  await runCycle(w.env, NOW);
+  const text = await say('/rejected_tokens');
+  assert.match(text, /آخرین توکن‌های ردشده<\/b> \(2\)/);
+  assert.match(text, /honeypot \(GoPlus\)/);
+  assert.match(text, /sell tax 50\.0%/);
+  assert.match(text, /TRAP&lt;&amp;&gt;/, 'a token name cannot break the message markup');
+  assert.ok(text.includes(trap) && text.includes(taxed), 'both tokens are linked');
+  assert.equal((await say('/rejected_tokens 1')).split('\n\n').length, 2, 'the count limits the list: a header and one token');
+
+  // the longest list is split over several messages, every one under the Telegram limit and no token lost
+  for (let i = 0; i < 40; i++) {
+    w.db.exec(`INSERT INTO tokens (address, symbol, first_seen_at, last_checked_at, status, reasons)
+               VALUES ('${addr(0x700 + i)}', 'T${i}', ${NOW}, ${NOW}, 'rejected', '${JSON.stringify(Array(8).fill('x'.repeat(60)))}')`);
+  }
+  await say('/rejected_tokens 999');
+  assert.ok(w.sent.length > 1);
+  assert.ok(w.sent.every((m) => m.text.length <= 4096));
+  assert.equal(w.telegramText.match(/dexscreener\.com/g)!.length, 30);
 });
 
 test('/selftest probes the wallet screen, and reports when it is switched off', async () => {

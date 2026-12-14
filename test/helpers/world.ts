@@ -84,6 +84,8 @@ export class World {
   };
   // telegram
   sent: { chat: unknown; text: string; parse_mode?: string }[] = [];
+  deleted: number[] = []; // message ids removed with deleteMessage
+  deleteFails = false;
   telegramStatus = 200;
 
   constructor(now = Date.now(), env: Partial<Env> = {}) {
@@ -151,6 +153,10 @@ export class World {
     net.on('api.telegram.org', (call) => {
       if (this.telegramStatus !== 200) return new Response('{}', { status: this.telegramStatus });
       if (call.url.endsWith('/sendMessage')) this.sent.push({ chat: call.body.chat_id, text: call.body.text, parse_mode: call.body.parse_mode });
+      if (call.url.endsWith('/deleteMessage')) {
+        if (this.deleteFails) return new Response('{"ok":false}', { status: 400 });
+        this.deleted.push(Number(call.body.message_id));
+      }
       return { ok: true, result: {} };
     });
     const node = jsonRpc(this.handlers);

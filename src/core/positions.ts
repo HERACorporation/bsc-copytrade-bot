@@ -1,10 +1,10 @@
-import type { Filters } from '../config.ts';
+import { moneyInBnb, usesDollars, type Filters } from '../config.ts';
 import { all, stmt } from '../db.ts';
 import { fetchMarketsAny } from '../sources/markets.ts';
 import type { D1Stmt, TokenMarket } from '../types.ts';
 import { errMsg } from '../util.ts';
 import { note, type Ctx } from './ctx.ts';
-import { learnBnbUsd, limitReason, recordBuy, recordClose } from './ledger.ts';
+import { amountText, bnbPrice, learnBnbUsd, limitReason, quoteBnbUsd, recordBuy, recordClose } from './ledger.ts';
 import { openLivePosition, stepLivePosition } from './live.ts';
 import { msgPositionClosed } from './messages.ts';
 import type { OpenRequest, PositionMode, PositionRow } from './rows.ts';
@@ -105,11 +105,23 @@ export async function openFromSignal(ctx: Ctx, active: Active, req: OpenRequest,
   }
 
   let blocked: string | null = null;
+  let size = money;
+  let bnbUsd = req.bnbUsd;
   if (ctx.kv.get('paused') === '1') blocked = 'کپی‌ترید با /pause متوقف شده';
-  else blocked = limitReason(ctx, money.mode, active.counts[money.mode]);
+  else {
+    // A dollar amount decides how much BNB is spent, so real money is only sized with the price the chain
+    // itself quotes: one bad market entry must not turn $10 into a hundred times that.
+    if (usesDollars(money)) bnbUsd = money.mode === 'live' ? await quoteBnbUsd(ctx) : (bnbUsd ?? (await bnbPrice(ctx)));
+    const converted = moneyInBnb(money, bnbUsd);
+    if (!converted) blocked = 'قیمت BNB معلوم نیست، پس مبلغ دلاری به BNB تبدیل نشد';
+    else {
+      size = converted;
+      blocked = limitReason(ctx, size.mode, active.counts[size.mode], size);
+    }
+  }
 
-  if (blocked === null && money.mode === 'live') {
-    const live = await openLivePosition(ctx, req);
+  if (blocked === null && size.mode === 'live') {
+    const live = await openLivePosition(ctx, { ...req, bnbUsd }, size);
     if (live.ok) {
       active.tokens.add(m.address);
       active.counts.live += 1;
@@ -119,13 +131,13 @@ export async function openFromSignal(ctx: Ctx, active: Active, req: OpenRequest,
   }
 
   if (blocked === null) {
-    statements.push(insertStmt(ctx, req, 'paper', money.buyBnb, null));
-    recordBuy(ctx, 'paper', money.buyBnb);
+    statements.push(insertStmt(ctx, { ...req, bnbUsd }, 'paper', size.buyBnb, null));
+    recordBuy(ctx, 'paper', size.buyBnb, size.buyUsd ?? (bnbUsd === null ? null : size.buyBnb * bnbUsd));
     active.tokens.add(m.address);
     active.counts.paper += 1;
     return {
       mode: 'paper',
-      action: `موقعیت <b>شبیه‌سازی</b> باز شد: ${money.buyBnb} BNB @ $${m.priceUsd} (${exits(ctx.cfg.filters)})`,
+      action: `موقعیت <b>شبیه‌سازی</b> باز شد: ${amountText(size)} @ $${m.priceUsd} (${exits(ctx.cfg.filters)})`,
     };
   }
 
@@ -149,7 +161,7 @@ function closeSimulated(ctx: Ctx, p: PositionRow, price: number, reason: string,
       price, price, tracked ? null : r.proceedsBnb, r.pnlPct, pnlBnb, reason, ctx.now, p.id,
     ),
   );
-  if (!tracked) recordClose(ctx, p.mode, pnlBnb);
+  if (!tracked) recordClose(ctx, p.mode, pnlBnb, p.bnb_usd);
   ctx.out.push(
     msgPositionClosed({ ...p, status: 'closed', last_price_usd: price, pnl_pct: r.pnlPct, pnl_bnb: pnlBnb, close_reason: reason, closed_at: ctx.now }, ctx.now),
   );
