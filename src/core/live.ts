@@ -5,7 +5,7 @@ import { signerFactory, type Signer } from '../chain/signer.ts';
 import {
   MAX_UINT, ROUTER, allowanceCalldata, approveCalldata, balanceOfCalldata, buyCalldata, decodeQuote, proceedsFromReceipt, quoteCalldata, sellCalldata,
 } from '../chain/swap.ts';
-import { TRADE_MODE_KEY, type MoneyConfig } from '../config.ts';
+import { COPY_MODE_KEY, MANUAL_KEY, SAFETY_KEY, TRADE_MODE_KEY, parseAddressList, type MoneyConfig } from '../config.ts';
 import { all, exec, stmt } from '../db.ts';
 import { esc, links, price } from '../format.ts';
 import type { D1Stmt, TokenMarket } from '../types.ts';
@@ -22,6 +22,7 @@ import type { OpenRequest, PositionRow } from './rows.ts';
 
 const TX_TIMEOUT_MS = 3 * 60_000; // a transaction not mined after this long is treated as dropped
 const MAX_IMPACT_PCT = 8; // refuse a buy that would move the pool price by more than this
+const MAX_IMPACT_UNSAFE_PCT = 30; // with /safety off: only a pool so thin that the money would just evaporate is refused
 const MAX_SELL_ATTEMPTS = 5;
 const MAX_APPROVE_ATTEMPTS = 3;
 
@@ -48,10 +49,21 @@ function signerFor(ctx: Ctx): Promise<Signer> {
   return signer;
 }
 
-/** /paper and /pause sent while this run was already under way still count: they are read again from the database. */
-async function stoppedMeanwhile(ctx: Ctx): Promise<boolean> {
-  const rows = await all<{ key: string; value: string }>(ctx.db, `SELECT key, value FROM kv WHERE key IN (?, 'paused')`, TRADE_MODE_KEY);
-  return rows.some((r) => (r.key === 'paused' ? r.value === '1' : r.value === 'paper'));
+/**
+ * /paper, /pause, /safety on and a change of the copied wallets sent while this run was already under way still count:
+ * they are read again from the database right before money moves.
+ */
+async function stoppedMeanwhile(ctx: Ctx, leader: string): Promise<boolean> {
+  const rows = await all<{ key: string; value: string }>(
+    ctx.db,
+    `SELECT key, value FROM kv WHERE key IN ('paused', ?, ?, ?, ?)`,
+    TRADE_MODE_KEY, SAFETY_KEY, COPY_MODE_KEY, MANUAL_KEY,
+  );
+  const stored = new Map(rows.map((r) => [r.key, r.value]));
+  if (stored.get('paused') === '1' || stored.get(TRADE_MODE_KEY) === 'paper') return true;
+  if (!ctx.cfg.safety && stored.get(SAFETY_KEY) !== 'off') return true; // safety was switched back on
+  if (stored.get(COPY_MODE_KEY) === 'manual') return !parseAddressList(stored.get(MANUAL_KEY)).includes(leader);
+  return ctx.cfg.manual !== null; // back to automatic: the chosen wallet is not what is copied any more
 }
 
 /** Transactions can be sent through a separate (private / MEV-protected) RPC. */
@@ -126,12 +138,12 @@ export async function openLivePosition(ctx: Ctx, req: OpenRequest, money: MoneyC
     const got = fromUnits(quote, req.decimals ?? 18);
     const impactPct = (1 - got / expected) * 100;
     if (!(got / expected < 1.5)) return { ok: false, reason: 'قیمت استخر با قیمت بازار نمی‌خواند' };
-    if (impactPct > MAX_IMPACT_PCT) return { ok: false, reason: `اثر قیمتی خرید زیاد است (${impactPct.toFixed(1)}٪)` };
+    if (impactPct > (ctx.cfg.safety ? MAX_IMPACT_PCT : MAX_IMPACT_UNSAFE_PCT)) return { ok: false, reason: `اثر قیمتی خرید زیاد است (${impactPct.toFixed(1)}٪)` };
 
     const bps = Math.min(4000, Math.round((money.slippagePct + security.buyTaxPct) * 100));
     const minOut = (quote * BigInt(10_000 - bps)) / 10_000n;
 
-    if (await stoppedMeanwhile(ctx)) return { ok: false, reason: 'خرید واقعی در همین لحظه با /paper یا /pause متوقف شد' };
+    if (await stoppedMeanwhile(ctx, s.wallet)) return { ok: false, reason: 'خرید واقعی متوقف شد: تنظیمات همین الان عوض شد (/paper، /pause، /safety یا /manual)' };
 
     const inserted = await exec(
       ctx.db,

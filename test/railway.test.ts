@@ -363,3 +363,36 @@ test('the files Railway needs are in place', () => {
   assert.match(read('.dockerignore'), /node_modules/);
   assert.match(read('.github/workflows/deploy.yml'), /vars\.CLOUDFLARE_DEPLOY != 'off'/, 'CLOUDFLARE_DEPLOY=off stops the Cloudflare deploy (RAILWAY.md)');
 });
+
+test('the start message tells when safety is off or manual mode is on (both survive a restart)', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'copytrade-start-'));
+  const file = join(dir, 'bot.db');
+  const seed = openDatabase(file);
+  applyMigrations(seed, MIGRATIONS_DIR);
+  const db = new SqliteD1(seed);
+  await exec(db, `INSERT INTO kv (key, value, updated_at) VALUES ('safety', 'off', 1), ('copy_mode', 'manual', 1), ('manual_wallets', ?, 1)`, JSON.stringify(['0x' + '7'.repeat(40)]));
+  seed.close();
+
+  const net = new MockNet();
+  const sent: string[] = [];
+  net.on('api.telegram.org', (call) => {
+    if (call.url.endsWith('/sendMessage')) sent.push(String(call.body.text));
+    return { ok: true, result: true };
+  });
+  net.install();
+  try {
+    const app = await startApp({
+      processEnv: { DB_PATH: file, TELEGRAM_BOT_TOKEN: '1:T', TELEGRAM_CHAT_ID: '42', TELEGRAM_WEBHOOK_SECRET: SECRET, PUBLIC_URL: 'https://bot.example.com' },
+      port: 0,
+      scheduler: false,
+      log: () => {},
+    });
+    assert.equal(await app.tasks.drain(5000), true);
+    await app.stop(2000);
+    assert.match(sent.join('\n'), /Safety خاموش/);
+    assert.match(sent.join('\n'), /manual \(1 کیف پول\)/);
+  } finally {
+    net.restore();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

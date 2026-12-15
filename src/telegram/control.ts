@@ -1,12 +1,12 @@
 import { normalizeKey, signerFactory } from '../chain/signer.ts';
 import {
-  MONEY_KEY, MONEY_SETTINGS, TRADE_MODE_KEY, moneyConfig, moneyInBnb, parseMoneyOverrides, validMoney, type MoneyConfig, type MoneyKey,
+  MONEY_KEY, MONEY_SETTINGS, TRADE_MODE_KEY, manualWallets, moneyConfig, moneyInBnb, parseMoneyOverrides, safetyOn, validMoney, type MoneyConfig, type MoneyKey,
 } from '../config.ts';
 import { WALLET_ADDRESS, WALLET_KEY, keySource, sealKey, walletAddress, walletKey } from '../core/botWallet.ts';
 import type { Ctx } from '../core/ctx.ts';
 import { bnbPrice } from '../core/ledger.ts';
 import { one } from '../db.ts';
-import { usd } from '../format.ts';
+import { links, short, usd } from '../format.ts';
 
 // Everything that touches real money: the bot's own wallet (/setkey), the trade mode (/live, /paper) and the amounts
 // (/set BUY_AMOUNT_USD ...). Except /paper, all of it is only accepted in a private chat with the owner.
@@ -23,9 +23,21 @@ const LIVE_PROMPT = 'live:await'; // kv: until when /confirm_live is accepted
 const KEY_WINDOW_MS = 5 * 60_000;
 const LIVE_WINDOW_MS = 2 * 60_000;
 
-const PRIVATE_ONLY = '⛔️ این دستور فقط در چت خصوصی با ربات اجرا می‌شود.';
+export const PRIVATE_ONLY = '⛔️ این دستور فقط در چت خصوصی با ربات اجرا می‌شود.';
 
 export const modeText = (mode: string): string => (mode === 'live' ? '⚠️ واقعی (live)' : 'شبیه‌سازی (paper)');
+export const walletLink = (address: string): string => `<a href="${links.wallet(address)}">${short(address)}</a>`;
+
+/** The two copy switches (safety and manual mode) as shown in /status, /filters and /live. */
+export function switchLines(ctx: Ctx): [string, string] {
+  const manual = manualWallets(ctx.kv);
+  return [
+    safetyOn(ctx.kv) ? '🛡 Safety: <b>روشن</b> · خاموش کردن: /safety_off' : '⚠️ Safety: <b>خاموش</b> (توکن‌ها بررسی نمی‌شوند) · روشن کردن: /safety_on',
+    manual
+      ? `🎯 کپی: <b>manual</b>، فقط ${manual.length > 0 ? manual.map(walletLink).join('، ') : 'هیچ کیف پولی (لیست خالی است)'} · خودکار: /auto`
+      : '🎯 کپی: خودکار از واچ‌لیست · دستی: /manual',
+  ];
+}
 
 /** Persian and Arabic digits are accepted where a number is typed. */
 export const latinDigits = (text: string): string =>
@@ -61,7 +73,7 @@ async function monitorRunning(ctx: Ctx): Promise<boolean> {
 }
 
 /** Writes right away: "saved" is only answered once it really is. */
-const commit = (ctx: Ctx): Promise<void> => ctx.kv.flush(ctx.db, ctx.now);
+export const commit = (ctx: Ctx): Promise<void> => ctx.kv.flush(ctx.db, ctx.now);
 
 const BUSY = '⏳ همین الان یک اجرای معامله در جریان است. چند ثانیه‌ی دیگر دوباره بفرستید.';
 
@@ -287,6 +299,7 @@ export async function goLive(ctx: Ctx, msg: Incoming): Promise<string> {
     balance.line,
     ...moneyLines(money, price),
     ...moneyWarnings(money, price),
+    ...switchLines(ctx),
     ...(low ? ['⚠️ موجودی برای یک خرید به‌اضافه‌ی کارمزد کافی نیست.'] : []),
     '',
     ...(live
@@ -305,6 +318,7 @@ export async function confirmLive(ctx: Ctx, msg: Incoming): Promise<string> {
   await commit(ctx);
   return [
     '✅ <b>حالت واقعی (live) روشن شد.</b> از سیگنال بعدی خرید واقعی انجام می‌شود.',
+    ...(safetyOn(ctx.kv) ? [] : ['⚠️ Safety خاموش است: هر توکنی که کیف پول مرجع بخرد، خریده می‌شود (/safety_on).']),
     ...(ctx.kv.get('paused') === '1' ? ['⏸ فعلاً /pause فعال است؛ برای خرید /resume'] : []),
     'برگشت: /paper · توقف خرید: /pause · فروش همه: /close all',
   ].join('\n');

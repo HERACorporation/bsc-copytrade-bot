@@ -79,6 +79,8 @@ export interface SignalView {
   spentBnb: number;
   leaderPriceUsd: number | null;
   chasePct: number | null;
+  /** With /safety off: what the checks would have refused. null = safety is on and the token passed. */
+  unsafe: string[] | null;
   now: number;
   /** Line describing what the bot did with the signal (position opened, tracked only, paused...) */
   action: string;
@@ -91,16 +93,20 @@ export function msgSignalPassed(v: SignalView): string {
   const age = ageMinutes(m, v.now);
   const who = w ? `${walletLink(v.wallet)} (امتیاز ${w.score}${w.win_rate !== null ? `، Win ${(w.win_rate * 100).toFixed(0)}%` : ''})` : walletLink(v.wallet);
   const lines = [
-    '🟢 <b>سیگنال معتبر — خرید کیف پول واچ‌لیست</b>',
+    v.unsafe === null ? '🟢 <b>سیگنال معتبر — خرید کیف پول واچ‌لیست</b>' : '🟡 <b>خرید کیف پول مرجع — safety خاموش</b>',
     `${who} خرید:`,
     `🪙 <b>${esc(m.symbol)}</b> — <a href="${links.token(m.address)}">${short(m.address)}</a>`,
     `💵 مبلغ خرید او: <b>${usd(v.spentUsd)}</b>${v.spentBnb > 0 ? ` (${v.spentBnb.toFixed(3)} BNB)` : ''}${v.leaderPriceUsd ? ` | قیمت ورود او: $${price(v.leaderPriceUsd)}` : ''}`,
     `📈 قیمت فعلی: <b>$${price(m.priceUsd)}</b>${v.chasePct !== null ? ` (${pct(v.chasePct)} نسبت به ورود او)` : ''}`,
     `💧 نقدینگی ${usd(m.liquidityUsd)}${m.marketCapUsd ? ` | MC ${usd(m.marketCapUsd)}` : ''} | سن ${age === null ? '؟' : dur(age * 60_000)}`,
     `⏱ تغییر قیمت: 1h ${pct(m.change.h1)} | 6h ${pct(m.change.h6)} | 24h ${pct(m.change.h24)}`,
-    `🛡 امنیت: ✅ تأیید شد (tax خرید ${v.security.buyTaxPct.toFixed(1)}٪ / فروش ${v.security.sellTaxPct.toFixed(1)}٪)${
-      v.security.warnings.length ? `\n⚠️ هشدار: ${esc(v.security.warnings.join('، '))}` : ''
-    }`,
+    v.unsafe === null
+      ? `🛡 امنیت: ✅ تأیید شد (tax خرید ${v.security.buyTaxPct.toFixed(1)}٪ / فروش ${v.security.sellTaxPct.toFixed(1)}٪)${
+          v.security.warnings.length ? `\n⚠️ هشدار: ${esc(v.security.warnings.join('، '))}` : ''
+        }`
+      : v.unsafe.length === 0
+        ? `🛡 safety خاموش (این توکن در بررسی‌ها هم مشکلی نداشت · tax خرید ${v.security.buyTaxPct.toFixed(1)}٪ / فروش ${v.security.sellTaxPct.toFixed(1)}٪)`
+        : `⚠️ <b>با safety روشن رد می‌شد</b> (tax خرید ${v.security.buyTaxPct.toFixed(1)}٪ / فروش ${v.security.sellTaxPct.toFixed(1)}٪):\n${v.unsafe.slice(0, 5).map((r) => `• ${esc(r.slice(0, 120))}`).join('\n')}`,
     `📌 ${v.action}`,
     `🔗 <a href="${links.tx(v.txHash)}">تراکنش</a> · <a href="${links.pair(m.pairAddress)}">DexScreener</a> · <a href="${links.dextools(m.pairAddress)}">DEXTools</a> · <a href="${links.gmgn(m.address)}">GMGN</a>`,
   ];

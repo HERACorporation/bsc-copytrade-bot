@@ -1,7 +1,7 @@
 import { PANCAKE_V2_ROUTER, TRANSFER_TOPIC } from '../chain/constants.ts';
 import { addressToTopic } from '../chain/abi.ts';
 import { signerFactory } from '../chain/signer.ts';
-import { FILTER_DEFAULTS, isFilterKey, isMoneyKey, resetOverrides, saveOverride, type FilterKey } from '../config.ts';
+import { FILTER_DEFAULTS, isFilterKey, isMoneyKey, manualWallets, resetOverrides, saveOverride, type FilterKey } from '../config.ts';
 import { hasKey, keySource, walletKey } from '../core/botWallet.ts';
 import { runJob, type Ctx } from '../core/ctx.ts';
 import { bnbPrice } from '../core/ledger.ts';
@@ -11,7 +11,7 @@ import { makeMobula } from '../core/wallets.ts';
 import { tokenLink } from '../core/messages.ts';
 import { parseJsonArray, type TokenRow } from '../core/tokens.ts';
 import { all, exec, one } from '../db.ts';
-import { dur, esc, links, localTime, pct, price, short, usd } from '../format.ts';
+import { dur, esc, localTime, pct, price, short, usd } from '../format.ts';
 import { checkSecurity } from '../sources/security.ts';
 import { screenAddress } from '../sources/goplusAddress.ts';
 import { fetchMarkets } from '../sources/dexscreener.ts';
@@ -26,8 +26,11 @@ import { Budget } from '../http.ts';
 import { deleteMessage } from './api.ts';
 import {
   awaitingKey, cancelKeyPrompt, confirmLive, goLive, goPaper, latinDigits, looksLikeSecret, modeText, moneyBlock, moneyLines, myWallet, receiveKey, removeKey,
-  resetMoney, setKey, setMoney, straySecret, type Incoming,
+  resetMoney, setKey, setMoney, straySecret, switchLines, walletLink, type Incoming,
 } from './control.ts';
+import {
+  autoCommand, awaitingWallet, cancelWalletPrompt, confirmSafetyOff, manualCommand, receiveWallet, removeFromManual, safetyCommand, safetyDisable, safetyEnable,
+} from './copy.ts';
 
 export interface TelegramUpdate {
   message?: { message_id?: number; chat?: { id?: number | string; type?: string }; text?: string };
@@ -49,6 +52,9 @@ export const COMMAND_MENU: { command: string; description: string }[] = [
   { command: 'setkey', description: 'ثبت private key کیف پول ربات' },
   { command: 'live', description: 'معامله‌ی واقعی (با تأیید)' },
   { command: 'paper', description: 'برگشت به شبیه‌سازی' },
+  { command: 'safety', description: 'روشن/خاموش کردن بررسی توکن‌ها' },
+  { command: 'manual', description: 'کپی فقط از کیف پول دلخواه' },
+  { command: 'auto', description: 'برگشت به واچ‌لیست خودکار' },
   { command: 'pause', description: 'توقف باز کردن موقعیت جدید' },
   { command: 'resume', description: 'ادامه‌ی کپی‌ترید' },
   { command: 'selftest', description: 'تست اتصال به همه‌ی سرویس‌ها' },
@@ -73,6 +79,11 @@ const HELP = [
   '<code>/mute 0x…</code> بی‌صدا کردن · <code>/unmute 0x…</code>',
   '<code>/close ID</code> بستن دستی موقعیت · <code>/close all</code> بستن همه',
   '/pause — باز نشدن موقعیت جدید · /resume — ادامه',
+  '',
+  '<b>از چه کسی و با چه بررسی‌ای کپی شود</b>',
+  '<code>/manual 0x…</code> فقط همین کیف پول‌ها، تا وقتی /auto بزنید · <code>/manual add|remove 0x…</code>',
+  '/auto — برگشت به واچ‌لیست خودکار',
+  '/safety_off — کپی هر توکنی بدون بررسی · /safety_on — روشن کردن بررسی‌ها · /safety — وضعیت',
   '',
   '<b>پول واقعی</b> (فقط در چت خصوصی)',
   '/setkey — ثبت private key · /mywallet — آدرس و موجودی · /removekey — پاک کردن کلید',
@@ -104,6 +115,7 @@ async function status(ctx: Ctx): Promise<string> {
 
   const lines = ['🩺 <b>وضعیت سیستم</b>'];
   lines.push(`حالت معامله: <b>${modeText(money.mode)}</b>${ctx.kv.get('paused') === '1' ? ' · ⏸ متوقف' : ''}`);
+  lines.push(...switchLines(ctx));
   lines.push(...moneyLines(money, await bnbPrice(ctx)));
   lines.push('');
   lines.push(`⏱ مانیتور (هر دقیقه): ${ago(ctx, 'run:monitor:at')} · چرخه‌ی ۱۰ دقیقه‌ای: ${ago(ctx, 'run:cycle:at')}`);
@@ -139,13 +151,12 @@ async function status(ctx: Ctx): Promise<string> {
 
 // ---------------------------------------------------------------- wallets
 
-const walletLink = (a: string): string => `<a href="${links.wallet(a)}">${short(a)}</a>`;
-
 async function wallets(ctx: Ctx, args: string[]): Promise<string> {
   const n = Math.min(30, Math.max(1, Number(args[0]) || 15));
   const rows = await all<WalletRowFull>(ctx.db, `SELECT * FROM wallets WHERE status IN ('watching', 'paused') ORDER BY score DESC LIMIT ?`, n);
   if (rows.length === 0) return 'هنوز کیف پولی در واچ‌لیست نیست. کشف کیف پول‌ها در چرخه‌ی ۱۰ دقیقه‌ای انجام می‌شود (از DexTrading، و در صورت داشتن کلید از Mobula). با <code>/add 0x…</code> هم می‌توانید دستی اضافه کنید.';
   const lines = [`👛 <b>واچ‌لیست</b> (${rows.length} کیف پول برتر)`];
+  if (manualWallets(ctx.kv)) lines.push('⚠️ حالت manual روشن است و این واچ‌لیست فعلاً کپی نمی‌شود (/manual · /auto).');
   rows.forEach((w, i) => {
     const stats = w.source === 'manual' && w.win_rate === null ? 'اضافه‌شده‌ی دستی' : `Win ${((w.win_rate ?? 0) * 100).toFixed(0)}% · PnL ${usd(w.realized_pnl_usd ?? 0)} · ${w.closed_tokens ?? 0} توکن`;
     lines.push(`${i + 1}. ${walletLink(w.address)}${w.status === 'paused' ? ' 🔇' : ''} — امتیاز <b>${w.score}</b> · ${stats}`);
@@ -220,7 +231,9 @@ async function addWallet(ctx: Ctx, args: string[]): Promise<string> {
      ON CONFLICT(address) DO UPDATE SET status = 'watching', source = 'manual'`,
     address, ctx.now, ctx.now,
   );
-  return `✅ ${walletLink(address)} به واچ‌لیست اضافه شد (بدون بررسی فیلترها). خریدهایش از دقیقه‌ی بعد رصد می‌شود.`;
+  const added = `✅ ${walletLink(address)} به واچ‌لیست اضافه شد (بدون بررسی فیلترها).`;
+  if (!manualWallets(ctx.kv)) return `${added} خریدهایش از دقیقه‌ی بعد رصد می‌شود.`;
+  return `${added}\n⚠️ الان در حالت manual هستید و واچ‌لیست کپی نمی‌شود. برای کپی همین حالا: <code>/manual add ${address}</code>`;
 }
 
 async function removeWallet(ctx: Ctx, args: string[]): Promise<string> {
@@ -232,12 +245,14 @@ async function removeWallet(ctx: Ctx, args: string[]): Promise<string> {
      ON CONFLICT(address) DO UPDATE SET status = 'removed'`,
     address, ctx.now,
   );
-  return `🗑 ${walletLink(address)} حذف شد و دیگر خودکار اضافه نمی‌شود.`;
+  const fromManual = removeFromManual(ctx, address) ? ' از لیست manual هم برداشته شد.' : '';
+  return `🗑 ${walletLink(address)} حذف شد و دیگر خودکار اضافه نمی‌شود.${fromManual}`;
 }
 
 async function muteWallet(ctx: Ctx, args: string[], mute: boolean): Promise<string> {
   const address = lc(args[0] ?? '');
   if (!isAddress(address)) return `آدرس معتبر بدهید: <code>/${mute ? 'mute' : 'unmute'} 0x…</code>`;
+  if (mute && manualWallets(ctx.kv)?.includes(address)) return `در حالت manual برای توقف کپی این کیف پول: <code>/manual remove ${address}</code>`;
   const changed = await exec(ctx.db, 'UPDATE wallets SET status = ? WHERE address = ? AND status = ?', mute ? 'paused' : 'watching', address, mute ? 'watching' : 'paused');
   if (changed === 0) return 'کیف پولی با این وضعیت پیدا نشد.';
   return mute ? `🔇 ${walletLink(address)} بی‌صدا شد (دیگر رصد نمی‌شود).` : `🔔 ${walletLink(address)} دوباره رصد می‌شود.`;
@@ -329,7 +344,7 @@ const GROUPS: { title: string; keys: FilterKey[] }[] = [
 
 async function filters(ctx: Ctx): Promise<string[]> {
   const out: string[] = [];
-  let current = ['🎛 <b>فیلترها</b> (✏️ = تغییر داده‌شده · <code>/set NAME VALUE</code> · مقدار ۰ در حدّهای «حداکثر» یعنی خاموش)', ...(await moneyBlock(ctx))];
+  let current = ['🎛 <b>فیلترها</b> (✏️ = تغییر داده‌شده · <code>/set NAME VALUE</code> · مقدار ۰ در حدّهای «حداکثر» یعنی خاموش)', ...switchLines(ctx), ...(await moneyBlock(ctx))];
   for (const g of GROUPS) {
     const block = [`\n<b>${g.title}</b>`];
     for (const key of g.keys) {
@@ -511,6 +526,12 @@ const HANDLERS: Record<string, Handler> = {
   live: (ctx, _a, msg) => goLive(ctx, msg),
   confirm_live: (ctx, _a, msg) => confirmLive(ctx, msg),
   paper: (ctx) => goPaper(ctx),
+  safety: (ctx, a, msg) => safetyCommand(ctx, a, msg),
+  safety_on: (ctx) => safetyEnable(ctx),
+  safety_off: (ctx, _a, msg) => safetyDisable(ctx, msg),
+  confirm_safety_off: (ctx, _a, msg) => confirmSafetyOff(ctx, msg),
+  manual: (ctx, a, msg) => manualCommand(ctx, a, msg),
+  auto: (ctx, _a, msg) => autoCommand(ctx, msg),
   pause: async (ctx) => {
     ctx.kv.set('paused', '1');
     return '⏸ کپی‌ترید متوقف شد: خریدها همچنان رصد و اعلام می‌شوند اما موقعیت جدیدی باز نمی‌شود (موقعیت‌های فعلی طبق قوانین خروج بسته می‌شوند). ادامه: /resume';
@@ -533,11 +554,12 @@ export function parseCommand(text: string): { command: string; args: string[] } 
 export async function dispatch(ctx: Ctx, text: string, msg: Incoming): Promise<string[]> {
   const parsed = parseCommand(text);
   try {
-    // after /setkey the next plain message is the key; any other command cancels that
+    // after /setkey the next plain message is the key, after a bare /manual it is the wallet; another command cancels that
     if (!parsed && awaitingKey(ctx)) return [await receiveKey(ctx, text, msg)];
     if (parsed?.command !== 'setkey' && looksLikeSecret(text)) return [await straySecret(msg)];
-    if (!parsed) return [];
+    if (!parsed) return awaitingWallet(ctx) ? [await receiveWallet(ctx, text, msg)] : [];
     if (parsed.command !== 'setkey') cancelKeyPrompt(ctx);
+    if (parsed.command !== 'manual') cancelWalletPrompt(ctx);
     const handler = HANDLERS[parsed.command];
     if (!handler) return ['دستور ناشناخته است. راهنما: /help'];
     const reply = await handler(ctx, parsed.args, msg);

@@ -1,6 +1,6 @@
 import type { Kv } from './db.ts';
 import type { Env } from './types.ts';
-import { num } from './util.ts';
+import { num, isAddress } from './util.ts';
 
 // Every filter threshold. Each one can be changed live from Telegram with /set NAME VALUE.
 // For "max" style limits, 0 switches the check off.
@@ -132,6 +132,25 @@ export type MoneyOverrides = Partial<Record<MoneyKey, number>>;
 export const MONEY_KEY = 'money'; // kv: the amounts set from Telegram (JSON)
 export const TRADE_MODE_KEY = 'trade_mode'; // kv: set by /confirm_live and /paper; wins over TRADE_MODE of the server
 
+export const SAFETY_KEY = 'safety'; // kv: 'off' after /safety off: every buy of a followed wallet is copied, whatever the token
+export const COPY_MODE_KEY = 'copy_mode'; // kv: 'manual' after /manual: only the wallets of MANUAL_KEY are copied, until /auto
+export const MANUAL_KEY = 'manual_wallets'; // kv: JSON list of addresses
+export const MAX_MANUAL_WALLETS = 10;
+
+export const safetyOn = (kv: Kv): boolean => kv.get(SAFETY_KEY) !== 'off';
+
+export function parseAddressList(raw: string | undefined): string[] {
+  try {
+    const list: unknown = JSON.parse(raw ?? '[]');
+    return Array.isArray(list) ? list.filter((a): a is string => typeof a === 'string' && isAddress(a)) : [];
+  } catch {
+    return [];
+  }
+}
+
+/** The wallets of manual mode, or null in automatic mode. An unreadable list stays manual and empty: never back to automatic by itself. */
+export const manualWallets = (kv: Kv): string[] | null => (kv.get(COPY_MODE_KEY) === 'manual' ? parseAddressList(kv.get(MANUAL_KEY)) : null);
+
 export function isMoneyKey(key: string): key is MoneyKey {
   return Object.prototype.hasOwnProperty.call(MONEY_SETTINGS, key);
 }
@@ -164,6 +183,8 @@ export interface Config {
   money: MoneyConfig;
   limits: Limits;
   tzOffsetMin: number;
+  safety: boolean; // false = no token checks before a copy (money limits and exits stay)
+  manual: string[] | null; // the only wallets that are copied; null = the automatic watchlist
 }
 
 export function moneyFromEnv(env: Env): MoneyConfig {
@@ -229,6 +250,8 @@ export function buildConfig(env: Env, kv: Kv): Config {
   return {
     filters: { ...FILTER_DEFAULTS, ...parseOverrides(kv.get('filters')) },
     money: moneyConfig(env, kv),
+    safety: safetyOn(kv),
+    manual: manualWallets(kv),
     limits: {
       subrequests: Math.max(5, num(env.SUBREQUEST_LIMIT, 42)),
       dbQueries: Math.max(5, num(env.D1_QUERY_LIMIT, 45)),

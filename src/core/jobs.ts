@@ -49,15 +49,18 @@ export function runCycle(env: Env, now: number = Date.now()): Promise<Ctx | null
     8 * 60_000,
     async (ctx) => {
       const summary: CycleSummary = {};
-      summary.discovery = await phase(ctx, 'discovery', () => discoverTokens(ctx));
-      // DexTrading (free, no key) is the main source of wallets; Mobula is an optional extra when its key is set
-      summary.dex = await phase(ctx, 'dextrading', () => syncDexWallets(ctx));
-      const mobula = makeMobula(ctx);
-      if (mobula) {
-        summary.queued = await phase(ctx, 'wallet-queue', () => queueWalletsFromTokens(ctx, mobula));
-        summary.analysis = await phase(ctx, 'wallet-analysis', () => analyzeWallets(ctx, mobula));
-      } else if (ctx.cfg.filters.DT_ENABLED <= 0) {
-        note(ctx, 'wallet discovery is off: DT_ENABLED is 0 and MOBULA_API_KEY is not set');
+      // manual mode copies only the chosen wallets: nothing is searched for, and no API quota is spent on it
+      if (ctx.cfg.manual === null) {
+        summary.discovery = await phase(ctx, 'discovery', () => discoverTokens(ctx));
+        // DexTrading (free, no key) is the main source of wallets; Mobula is an optional extra when its key is set
+        summary.dex = await phase(ctx, 'dextrading', () => syncDexWallets(ctx));
+        const mobula = makeMobula(ctx);
+        if (mobula) {
+          summary.queued = await phase(ctx, 'wallet-queue', () => queueWalletsFromTokens(ctx, mobula));
+          summary.analysis = await phase(ctx, 'wallet-analysis', () => analyzeWallets(ctx, mobula));
+        } else if (ctx.cfg.filters.DT_ENABLED <= 0) {
+          note(ctx, 'wallet discovery is off: DT_ENABLED is 0 and MOBULA_API_KEY is not set');
+        }
       }
       await phase(ctx, 'housekeeping', () => housekeeping(ctx));
       await phase(ctx, 'report', async () => {

@@ -31,7 +31,12 @@ export async function monitorWallets(ctx: Ctx): Promise<MonitorResult | null> {
     note(ctx, 'BSC_RPC_URL is not set: wallet monitoring is off');
     return null;
   }
-  const wallets = (await all<{ address: string }>(ctx.db, `SELECT address FROM wallets WHERE status = 'watching'`)).map((r) => r.address);
+  // Buys are copied only from the followed wallets (manual mode: the chosen ones). Whoever an open position was copied
+  // from stays watched for his sale, even when he is no longer followed.
+  const followed = ctx.cfg.manual ?? (await all<{ address: string }>(ctx.db, `SELECT address FROM wallets WHERE status = 'watching'`)).map((r) => r.address);
+  const leaders = await all<{ leader: string }>(ctx.db, `SELECT DISTINCT leader FROM positions WHERE status IN ('opening', 'open')`);
+  const copied = new Set(followed);
+  const wallets = [...new Set([...followed, ...leaders.map((r) => r.leader)])];
   const head = await rpc.blockNumber();
   const latest = head - CONFIRMATIONS;
   const cursor = ctx.kv.num('monitor:block', 0);
@@ -111,6 +116,7 @@ export async function monitorWallets(ctx: Ctx): Promise<MonitorResult | null> {
     if (flow.block > processedTo) continue; // will be read again next run
     const boughtAt = ctx.now - (head - flow.block) * BLOCK_MS;
     if (flow.kind === 'buy') {
+      if (!copied.has(flow.wallet)) continue;
       result.buys += 1;
       statements.push(
         stmt(

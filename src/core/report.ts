@@ -33,6 +33,8 @@ export function closedLine(p: PositionRow): string {
   return `${(p.pnl_pct ?? 0) >= 0 ? '✅' : '❌'} ${tokenLink(p.symbol, p.token)} <b>${p.pnl_pct === null ? '—' : pct(p.pnl_pct, 1)}</b> (${modeFa(p.mode)})`;
 }
 
+const manualLine = (ctx: Ctx): string => `🎯 حالت manual: <b>${ctx.cfg.manual!.length}</b> کیف پول انتخابی`;
+
 async function walletCounts(ctx: Ctx): Promise<Record<string, number>> {
   const rows = await all<{ status: string; n: number }>(ctx.db, 'SELECT status, COUNT(*) AS n FROM wallets GROUP BY status');
   return Object.fromEntries(rows.map((r) => [r.status, r.n]));
@@ -73,7 +75,8 @@ export async function sendPeriodicReport(ctx: Ctx, cycle: CycleSummary): Promise
     if (ctx.now - ctx.kv.num('report:heartbeat', 0) > 6 * 3_600_000) {
       ctx.kv.set('report:heartbeat', String(ctx.now));
       const w = await walletCounts(ctx);
-      ctx.out.push(`💓 ربات فعال است — ${w.watching ?? 0} کیف پول در واچ‌لیست، ${w.queued ?? 0} در صف بررسی. موقعیت بازی وجود ندارد.`);
+      const followed = ctx.cfg.manual ? `حالت manual با ${ctx.cfg.manual.length} کیف پول انتخابی` : `${w.watching ?? 0} کیف پول در واچ‌لیست، ${w.queued ?? 0} در صف بررسی`;
+      ctx.out.push(`💓 ربات فعال است — ${followed}. موقعیت بازی وجود ندارد.`);
     }
     return;
   }
@@ -95,7 +98,8 @@ export async function buildReport(ctx: Ctx, since: number, cycle: CycleSummary, 
 
   const w = await walletCounts(ctx);
   const lines = [`📊 <b>گزارش</b> · ${localTime(ctx.now, ctx.cfg.tzOffsetMin)}`];
-  lines.push(`👛 واچ‌لیست: <b>${w.watching ?? 0}</b> کیف پول · در صف بررسی: ${w.queued ?? 0}${ctx.kv.get('paused') === '1' ? ' · ⏸ کپی‌ترید متوقف است' : ''}`);
+  const followed = ctx.cfg.manual ? manualLine(ctx) : `👛 واچ‌لیست: <b>${w.watching ?? 0}</b> کیف پول · در صف بررسی: ${w.queued ?? 0}`;
+  lines.push(`${followed}${ctx.kv.get('paused') === '1' ? ' · ⏸ کپی‌ترید متوقف است' : ''}${ctx.cfg.safety ? '' : ' · ⚠️ safety خاموش'}`);
   if (active.length > 0) {
     lines.push('', `📈 <b>توکن‌های در رصد / موقعیت‌های باز (${active.length})</b>`);
     for (const p of active) lines.push(positionLine(p, ctx.now));
@@ -141,7 +145,7 @@ export async function maybeDailyReport(ctx: Ctx): Promise<void> {
   const w = await walletCounts(ctx);
 
   const lines = [`🗓 <b>گزارش روزانه</b> — ۲۴ ساعت گذشته`];
-  lines.push(`👛 واچ‌لیست: ${w.watching ?? 0} کیف پول · صف: ${w.queued ?? 0} · ردشده: ${w.rejected ?? 0}`);
+  lines.push(ctx.cfg.manual ? manualLine(ctx) : `👛 واچ‌لیست: ${w.watching ?? 0} کیف پول · صف: ${w.queued ?? 0} · ردشده: ${w.rejected ?? 0}`);
   lines.push(`🔎 توکن‌های جدید از فیلتر مرحله ۱: ${tokens?.n ?? 0}`);
   lines.push(
     `🟢 سیگنال‌ها: ${signals.passed ?? 0} معتبر · ${signals.rejected ?? 0} ردشده · ${signals.skipped ?? 0} نادیده · ${signals.expired ?? 0} منقضی`,

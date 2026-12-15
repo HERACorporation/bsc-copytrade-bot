@@ -2,7 +2,7 @@ import { createServer, type IncomingHttpHeaders, type IncomingMessage, type Serv
 import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { moneyConfig } from '../src/config.ts';
+import { manualWallets, moneyConfig, safetyOn } from '../src/config.ts';
 import { Kv } from '../src/db.ts';
 import { Budget } from '../src/http.ts';
 import worker, { CYCLE_CRON, MONITOR_CRON, handleRequest } from '../src/index.ts';
@@ -223,9 +223,19 @@ async function tradeMode(env: Env): Promise<'paper' | 'live'> {
   return moneyConfig(env, await Kv.load(env.DB)).mode;
 }
 
+/** The two copy switches set from Telegram, for the start message: empty when both are at their defaults. */
+async function switches(env: Env): Promise<string[]> {
+  const kv = await Kv.load(env.DB);
+  const manual = manualWallets(kv);
+  return [
+    ...(manual ? [`🎯 کپی: manual (${manual.length} کیف پول)`] : []),
+    ...(safetyOn(kv) ? [] : ['⚠️ Safety خاموش است']),
+  ];
+}
+
 async function announceStart(env: Env, webhookOk: boolean, log: (line: string) => void): Promise<void> {
   if (!env.TELEGRAM_BOT_TOKEN || !env.TELEGRAM_CHAT_ID) return;
-  const lines = ['🚂 بات روی Railway بالا آمد', `حالت: ${(await tradeMode(env)) === 'live' ? 'واقعی (live)' : 'شبیه‌سازی (paper)'}`];
+  const lines = ['🚂 بات روی Railway بالا آمد', `حالت: ${(await tradeMode(env)) === 'live' ? 'واقعی (live)' : 'شبیه‌سازی (paper)'}`, ...(await switches(env))];
   if (!webhookOk) lines.push('⚠️ وب‌هوک تلگرام ثبت نشد، پس دستورات کار نمی‌کنند. در Railway ← Settings ← Networking یک دامنه بسازید و لاگ را ببینید.');
   lines.push('برای بررسی اتصال سرویس‌ها /selftest را بفرستید.');
   try {

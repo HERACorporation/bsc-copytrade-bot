@@ -58,12 +58,14 @@ interface Passed {
   spentUsd: number;
   leaderPriceUsd: number | null;
   chasePct: number | null;
+  unsafe: string[] | null; // with /safety off: what the checks would have refused; null = safety is on
 }
 
 /**
  * Stage 3. Every buy of a watched wallet waits in the signals table as "pending". Here each one gets the same
  * market + security checks as a discovered token (market rules in "signal" mode), plus a check that the price has
  * not already run away from the leader's entry. A signal that passes opens a position and is announced.
+ * With /safety off the same checks only write their findings into the message: every buy is copied.
  */
 export async function evaluateSignals(ctx: Ctx): Promise<SignalsResult> {
   const f = ctx.cfg.filters;
@@ -107,6 +109,17 @@ type SetState = (s: SignalRow, state: string, reasons: string[], extra?: { symbo
 
 async function evaluateLive(ctx: Ctx, live: SignalRow[], statements: D1Stmt[], setState: SetState, result: SignalsResult): Promise<void> {
   const f = ctx.cfg.filters;
+  const { safety, manual } = ctx.cfg;
+  if (manual) {
+    // a buy that was noted before /manual, from a wallet that was not chosen
+    live = live.filter((s) => {
+      if (manual.includes(s.wallet)) return true;
+      setState(s, 'skipped', ['manual mode: this wallet is not copied']);
+      result.skipped += 1;
+      return false;
+    });
+    if (live.length === 0) return;
+  }
   const tokens = [...new Set(live.map((s) => s.token))];
   let markets: Map<string, TokenMarket>;
   try {
@@ -145,17 +158,23 @@ async function evaluateLive(ctx: Ctx, live: SignalRow[], statements: D1Stmt[], s
     }
     result.evaluated += 1;
     const dec = decimals.get(s.token) ?? null;
+    const ignored: string[] = []; // what /safety off lets through
 
     if (spentUsd < f.MIN_LEADER_BUY_USD) {
-      setState(s, 'skipped', [`leader spent only ${usd(spentUsd)} (minimum ${usd(f.MIN_LEADER_BUY_USD)})`], { symbol: m.symbol, spentUsd, price: m.priceUsd });
-      result.skipped += 1;
-      continue;
+      const why = `leader spent only ${usd(spentUsd)} (minimum ${usd(f.MIN_LEADER_BUY_USD)})`;
+      if (safety) {
+        setState(s, 'skipped', [why], { symbol: m.symbol, spentUsd, price: m.priceUsd });
+        result.skipped += 1;
+        continue;
+      }
+      ignored.push(why);
     }
     const marketReasons = checkMarket(m, f, ctx.now, 'signal');
-    if (marketReasons.length > 0) {
+    if (marketReasons.length > 0 && (safety || !(m.priceUsd > 0))) {
       reject(s, m, marketReasons, { spentUsd });
       continue;
     }
+    ignored.push(...marketReasons);
 
     let outcome = memo.get(s.token);
     if (!outcome) {
@@ -175,24 +194,32 @@ async function evaluateLive(ctx: Ctx, live: SignalRow[], statements: D1Stmt[], s
       const cache = cacheSecurityStmt(ctx, m, outcome, dec);
       if (cache) statements.push(cache);
     }
+    // with safety off the answer is still asked for: the token taxes set the slippage, and the person is told what was found
     if (outcome.status === 'unavailable') {
-      result.pending += 1;
       note(ctx, `security check unavailable for ${m.symbol}: ${outcome.verdict.reasons.join('; ')}`);
-      continue;
+      if (safety) {
+        result.pending += 1;
+        continue;
+      }
     }
-    if (outcome.status === 'rejected') {
+    if (outcome.status === 'rejected' && safety) {
       reject(s, m, outcome.verdict.reasons, { spentUsd });
       continue;
     }
+    if (outcome.status !== 'ok') ignored.push(...outcome.verdict.reasons);
 
     const entry = leaderPrice(s, spentUsd, dec);
     let chase = entry ? (m.priceUsd / entry - 1) * 100 : null;
     if (chase !== null && (chase < -95 || chase > 5000)) chase = null; // implausible: the token units are probably unusual
     if (chase !== null && f.MAX_CHASE_PCT > 0 && chase > f.MAX_CHASE_PCT) {
-      reject(s, m, [`price is already ${pct(chase)} above the leader's entry (limit ${f.MAX_CHASE_PCT}%)`], { spentUsd, leaderPrice: entry });
-      continue;
+      const why = `price is already ${pct(chase)} above the leader's entry (limit ${f.MAX_CHASE_PCT}%)`;
+      if (safety) {
+        reject(s, m, [why], { spentUsd, leaderPrice: entry });
+        continue;
+      }
+      ignored.push(why);
     }
-    passed.push({ s, m, security: outcome.verdict, spentUsd, leaderPriceUsd: entry, chasePct: chase });
+    passed.push({ s, m, security: outcome.verdict, spentUsd, leaderPriceUsd: entry, chasePct: chase, unsafe: safety ? null : ignored });
   }
   if (passed.length === 0) return;
 
@@ -222,6 +249,7 @@ async function evaluateLive(ctx: Ctx, live: SignalRow[], statements: D1Stmt[], s
         spentBnb: x.s.spent_bnb,
         leaderPriceUsd: x.leaderPriceUsd,
         chasePct: x.chasePct,
+        unsafe: x.unsafe,
         now: ctx.now,
         action: outcome.action,
         txHash: x.s.tx_hash,
