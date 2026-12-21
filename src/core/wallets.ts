@@ -4,8 +4,9 @@ import { CreditsExhausted, Mobula, type Trader } from '../sources/mobula.ts';
 import type { D1Stmt, WalletMetrics } from '../types.ts';
 import { DAY_MS, errMsg } from '../util.ts';
 import { note, type Ctx } from './ctx.ts';
-import { msgWalletAdded, msgWalletDropped } from './messages.ts';
+import { msgWalletAdded, msgWalletDropped, type HygieneNote } from './messages.ts';
 import { computeWalletMetrics } from './walletMetrics.ts';
+import { emptyStats, hygieneStmt, vetTradeHistory, type HistoryCheck } from './walletHygiene.ts';
 import { judgeWallet, selectCandidates, type Candidate } from './walletScore.ts';
 
 export function makeMobula(ctx: Ctx): Mobula | null {
@@ -98,6 +99,7 @@ interface WalletRow {
   score: number;
   funded_at: number | null;
   attempts: number;
+  hyg_state: string | null;
 }
 
 interface Watched {
@@ -135,7 +137,7 @@ export async function analyzeWallets(ctx: Ctx, mobula: Mobula): Promise<Analysis
   const result: AnalysisResult = { analyzed: 0, added: 0, dropped: 0, rejected: 0, deferred: 0 };
   const rows = await all<WalletRow>(
     ctx.db,
-    `SELECT address, status, source, score, funded_at, attempts FROM wallets
+    `SELECT address, status, source, score, funded_at, attempts, hyg_state FROM wallets
      WHERE (status = 'queued' AND next_check_at <= ?)
         OR (status = 'watching' AND source = 'discovery' AND (analyzed_at IS NULL OR analyzed_at < ?))
      ORDER BY (status = 'queued') DESC, priority DESC LIMIT ?`,
@@ -181,11 +183,41 @@ export async function analyzeWallets(ctx: Ctx, mobula: Mobula): Promise<Analysis
 
     result.analyzed += 1;
     const metrics = computeWalletMetrics(fetched.trades, ctx.now, row.funded_at);
-    const verdict = judgeWallet(metrics, f, ctx.now);
+    let verdict = judgeWallet(metrics, f, ctx.now);
+
+    // The last gate: the company the wallet keeps. Its most profitable (and most recent) tokens are judged by their contract flags.
+    // The history is at hand here, so a wallet whose tokens are bad is turned away before it is ever watched.
+    let hygiene: HistoryCheck | null = null;
+    if (verdict.ok && f.WALLET_TOKEN_CHECK > 0) {
+      try {
+        hygiene = await vetTradeHistory(ctx, row.address, fetched.trades, statements);
+      } catch (error) {
+        if (error instanceof BudgetExceeded) {
+          result.deferred += 1;
+          break;
+        }
+        note(ctx, `wallet token check ${row.address.slice(0, 8)}: ${errMsg(error)}`);
+      }
+      if (hygiene?.verdict.state === 'bad') verdict = { ok: false, score: verdict.score, reasons: hygiene.verdict.reasons };
+    }
+    // good tokens = ok at once; too few judged = pending (quarantine); a wallet that was judged ok before stays ok
+    const hygStats = hygiene?.stats ?? emptyStats();
+    const hygState: 'ok' | 'pending' | null = !verdict.ok || f.WALLET_TOKEN_CHECK <= 0 ? null : hygiene?.verdict.state === 'ok' || row.hyg_state === 'ok' ? 'ok' : 'pending';
+    const hygieneNote: HygieneNote | null =
+      hygState === null
+        ? null
+        : hygState === 'ok'
+          ? { state: 'ok', stats: hygStats }
+          : { state: 'pending', checked: hygStats.clean + hygStats.risky + hygStats.scam, minChecked: f.WALLET_TOKEN_MIN_CHECKED, requireProof: f.WALLET_TOKEN_REQUIRE_PROOF > 0 };
+    const saveHygiene = (): void => {
+      if (hygState !== null) statements.push(hygieneStmt(ctx, row.address, hygState, hygStats));
+    };
 
     if (verdict.ok) {
       if (row.status === 'watching') {
         statements.push(saveStmt(ctx, row.address, 'watching', verdict.score, metrics, []));
+        // a wallet that was followed before the check existed (hyg_state NULL) is not put into quarantine by a re-check that has too few tokens
+        if (!(row.hyg_state === null && hygState === 'pending')) saveHygiene();
         const w = watched.find((x) => x.address === row.address);
         if (w) w.score = verdict.score;
         continue;
@@ -193,8 +225,9 @@ export async function analyzeWallets(ctx: Ctx, mobula: Mobula): Promise<Analysis
       const full = f.MAX_WATCHED_WALLETS > 0 && watched.length >= f.MAX_WATCHED_WALLETS;
       if (!full) {
         statements.push(saveStmt(ctx, row.address, 'watching', verdict.score, metrics, []));
+        saveHygiene();
         watched.push({ address: row.address, score: verdict.score, source: 'discovery' });
-        ctx.out.push(msgWalletAdded(row.address, verdict.score, metrics));
+        ctx.out.push(msgWalletAdded(row.address, verdict.score, metrics, hygieneNote));
         result.added += 1;
         continue;
       }
@@ -205,9 +238,10 @@ export async function analyzeWallets(ctx: Ctx, mobula: Mobula): Promise<Analysis
             JSON.stringify([`replaced by a better wallet (${verdict.score} vs ${weakest.score})`]), ctx.now, weakest.address),
           saveStmt(ctx, row.address, 'watching', verdict.score, metrics, []),
         );
+        saveHygiene();
         watched.splice(watched.indexOf(weakest), 1, { address: row.address, score: verdict.score, source: 'discovery' });
         ctx.out.push(msgWalletDropped(weakest.address, weakest.score, [`replaced by a better wallet (${verdict.score})`]));
-        ctx.out.push(msgWalletAdded(row.address, verdict.score, metrics));
+        ctx.out.push(msgWalletAdded(row.address, verdict.score, metrics, hygieneNote));
         result.added += 1;
         result.dropped += 1;
         continue;
@@ -218,6 +252,7 @@ export async function analyzeWallets(ctx: Ctx, mobula: Mobula): Promise<Analysis
     }
 
     statements.push(saveStmt(ctx, row.address, 'rejected', verdict.score, metrics, verdict.reasons));
+    if (hygiene?.verdict.state === 'bad') statements.push(hygieneStmt(ctx, row.address, 'bad', hygiene.stats));
     if (row.status === 'watching') {
       watched.splice(watched.findIndex((w) => w.address === row.address), 1);
       ctx.out.push(msgWalletDropped(row.address, row.score, verdict.reasons));

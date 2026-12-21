@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import type { D1Like, D1Result, D1Stmt } from '../../src/types.ts';
 
@@ -39,7 +39,9 @@ export class FakeD1 implements D1Like {
   queries = 0;
   constructor() {
     this.sqlite = new DatabaseSync(':memory:');
-    this.sqlite.exec(readFileSync(new URL('../../migrations/0001_init.sql', import.meta.url), 'utf8'));
+    // every migration in file-name order, like `wrangler d1 migrations apply` and railway/sqlite.ts do
+    const dir = new URL('../../migrations/', import.meta.url);
+    for (const file of readdirSync(dir).filter((f) => /^\d+.*\.sql$/.test(f)).sort()) this.sqlite.exec(readFileSync(new URL(file, dir), 'utf8'));
   }
   prepare(sql: string): D1Stmt {
     return new FakeStmt(this.sqlite, sql, []);

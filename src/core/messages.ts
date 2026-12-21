@@ -4,6 +4,7 @@ import type { SecurityVerdict, TokenMarket, WalletMetrics } from '../types.ts';
 import { closedCoins } from './dexScore.ts';
 import { ageMinutes } from './tokenFilter.ts';
 import type { PositionRow, WalletRowFull } from './rows.ts';
+import type { HygieneStats } from './walletHygiene.ts';
 import type { WalletFacts } from './walletOnchain.ts';
 
 // All Telegram texts (Persian, HTML). Technical words (Win rate, PnL, ROI, TP, SL) stay in English.
@@ -32,7 +33,21 @@ function holdText(minutes: number | null): string {
   return minutes === null ? '—' : dur(minutes * 60_000);
 }
 
-export function msgWalletAdded(address: string, score: number, m: WalletMetrics): string {
+/** What the token-hygiene check knows about a wallet at the moment it is added. */
+export type HygieneNote = { state: 'ok'; stats: HygieneStats } | { state: 'pending'; checked: number; minChecked: number; requireProof: boolean };
+
+function hygieneLine(h: HygieneNote | null | undefined): string {
+  if (!h) return '';
+  if (h.state === 'ok') {
+    const checked = h.stats.clean + h.stats.risky + h.stats.scam;
+    return `• سلامت توکن‌ها: ✅ از ${checked} توکنی که خریده ${h.stats.clean} سالم، ${h.stats.risky} پرریسک و ${h.stats.scam} اسکم بود`;
+  }
+  return h.requireProof
+    ? `• سلامت توکن‌ها: 🧪 قرنطینه — خریدهایش ثبت و بررسی می‌شود و بعد از قضاوت ${h.minChecked} توکن (الان ${h.checked}) اگر سالم بود کپی شروع می‌شود؛ تا آن موقع پولی خرج نمی‌شود.`
+    : `• سلامت توکن‌ها: 🧪 هنوز توکن کافی بررسی نشده (${h.checked} از ${h.minChecked})؛ کپی می‌شود ولی اگر توکن‌هایش بد درآمد خودکار حذف می‌شود.`;
+}
+
+export function msgWalletAdded(address: string, score: number, m: WalletMetrics, hygiene: HygieneNote | null = null): string {
   return [
     '✅ <b>کیف پول جدید به واچ‌لیست اضافه شد</b>',
     `${walletLink(address)} — امتیاز <b>${score}</b> از ۱۰۰`,
@@ -40,11 +55,14 @@ export function msgWalletAdded(address: string, score: number, m: WalletMetrics)
     `• PnL تحقق‌یافته: <b>${usd(m.realizedPnlUsd)}</b> | ROI: ${pct(m.roi * 100)}`,
     `• بُردهای بالای +۵۰٪: ${m.bigWins} | بیشترین برد پشت‌سرهم: ${m.winStreak}`,
     `• روز فعال: ${m.activeDays} | سن کیف پول: ${m.walletAgeDays.toFixed(0)} روز | میانه نگهداری: ${holdText(m.medianHoldMin)}`,
-  ].join('\n');
+    hygieneLine(hygiene),
+  ]
+    .filter((line) => line !== '')
+    .join('\n');
 }
 
 /** A wallet that joined the watchlist from a DexTrading report card (the card has no wallet age, streak or ROI). */
-export function msgDexWalletAdded(card: DexTrader, score: number, facts: WalletFacts | null = null, screen: 'off' | 'clean' | 'unscreened' = 'off'): string {
+export function msgDexWalletAdded(card: DexTrader, score: number, facts: WalletFacts | null = null, screen: 'off' | 'clean' | 'unscreened' = 'off', hygiene: HygieneNote | null = null): string {
   const closed = closedCoins(card);
   const best = card.bestCoin;
   return [
@@ -58,6 +76,7 @@ export function msgDexWalletAdded(card: DexTrader, score: number, facts: WalletF
     facts ? `• روی بلاکچین: حساب عادی (نه قرارداد) · ${facts.txCount} تراکنش ارسال‌شده · ${facts.balanceBnb.toFixed(3)} BNB` : '',
     screen === 'clean' ? '• غربال GoPlus: سابقه‌ی اسکم، فیشینگ یا هانی‌پات برای این آدرس ثبت نشده ✅ (نبودِ سابقه تضمین نیست)' : '',
     screen === 'unscreened' ? '• غربال GoPlus: هنوز جواب نداد؛ در چرخه‌های بعد بررسی می‌شود و اگر سابقه‌ی اسکم داشت خودکار حذف می‌شود.' : '',
+    hygieneLine(hygiene),
     '• توجه: سن کیف پول، استریک برد و ROI در این منبع نیست.',
   ].filter((line) => line !== '').join('\n');
 }
@@ -67,6 +86,16 @@ export function msgWalletDropped(address: string, score: number, reasons: string
     '⚠️ <b>کیف پول از واچ‌لیست خارج شد</b>',
     `${walletLink(address)} (امتیاز قبلی ${score})`,
     ...reasons.slice(0, 4).map((r) => `• ${esc(r)}`),
+  ].join('\n');
+}
+
+/** A wallet in quarantine had enough of its tokens judged, and they were good. */
+export function msgHygienePassed(address: string, stats: HygieneStats, copying: boolean): string {
+  const checked = stats.clean + stats.risky + stats.scam;
+  return [
+    '🧪✅ <b>کیف پول از بررسی سلامت توکن‌ها گذشت</b>',
+    `${walletLink(address)} — از ${checked} توکنی که خریده: ${stats.clean} سالم · ${stats.risky} پرریسک · ${stats.scam} اسکم`,
+    copying ? 'از حالا خریدهایش کپی می‌شود (هر توکن جداگانه هم از فیلتر امنیت عبور می‌کند).' : 'تأیید شد.',
   ].join('\n');
 }
 

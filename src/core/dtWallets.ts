@@ -1,13 +1,14 @@
 import type { Filters } from '../config.ts';
 import { all, stmt } from '../db.ts';
 import { BudgetExceeded, RateLimited } from '../http.ts';
-import { copyTraders, traderReport, type DexStyle, type DexTrader } from '../sources/dextrading.ts';
+import { copyTraders, traderReport, type DexPeriod, type DexStyle, type DexTrader } from '../sources/dextrading.ts';
 import { screenAddress } from '../sources/goplusAddress.ts';
 import type { D1Stmt } from '../types.ts';
 import { DAY_MS, errMsg } from '../util.ts';
 import { note, type Ctx } from './ctx.ts';
 import { closedCoins, hasMetrics, judgeCard } from './dexScore.ts';
-import { msgDexWalletAdded, msgWalletDropped } from './messages.ts';
+import { msgDexWalletAdded, msgWalletDropped, type HygieneNote } from './messages.ts';
+import { HYG_BAD_TTL_MS, hygieneStmt, ledgerVerdict, pendingStmt } from './walletHygiene.ts';
 import { judgeWalletFacts, readWalletFacts, type WalletFacts } from './walletOnchain.ts';
 import type { WalletVerdict } from './walletScore.ts';
 
@@ -51,6 +52,8 @@ interface Row {
   score: number;
   attempts: number;
   analyzed_at: number | null;
+  hyg_state: string | null;
+  hyg_at: number | null;
 }
 
 /** Saves a card's numbers. A wallet that is paused, removed or added by hand is never overwritten (see the WHERE clause). */
@@ -93,11 +96,13 @@ export async function syncDexWallets(ctx: Ctx): Promise<DexSyncResult> {
   const result: DexSyncResult = { ranked: 0, added: 0, rejected: 0, dropped: 0, rechecked: 0, pending: 0 };
   if (f.DT_ENABLED <= 0) return result;
 
+  // A wallet that was dropped for the tokens it buys stays in this list for a week: it is not judged again (and not added again) meanwhile.
   const rows = await all<Row>(
     ctx.db,
-    `SELECT address, status, source, score, attempts, analyzed_at FROM wallets
-     WHERE status IN ('watching', 'paused', 'removed', 'queued') OR analyzed_at > ?`,
+    `SELECT address, status, source, score, attempts, analyzed_at, hyg_state, hyg_at FROM wallets
+     WHERE status IN ('watching', 'paused', 'removed', 'queued') OR analyzed_at > ? OR (hyg_state = 'bad' AND hyg_at > ?)`,
     ctx.now - DAY_MS,
+    ctx.now - HYG_BAD_TTL_MS,
   );
   const byAddress = new Map(rows.map((r) => [r.address, r]));
   const watched = rows.filter((r) => r.status === 'watching').map((r) => ({ address: r.address, score: r.score, source: r.source }));
@@ -174,20 +179,26 @@ export async function syncDexWallets(ctx: Ctx): Promise<DexSyncResult> {
     const cards: DexTrader[] = [];
     const known = new Set<string>();
     let answered = 0;
-    for (const style of rankingStyles(f)) {
-      if (ctx.budget.remaining < 2) break;
-      try {
-        const part = await copyTraders(ctx.budget, f.DT_PERIOD_DAYS <= 7 ? '7d' : '30d', f.DT_TRADERS_LIMIT, ctx.now, style);
-        answered += 1;
-        for (const card of part) {
-          if (known.has(card.wallet)) continue;
-          known.add(card.wallet);
-          cards.push(card);
+    // The server gives at most 10 traders per list, so the 7-day and the 30-day ranking are both read: the candidates double
+    // without any rule becoming softer (every card is judged by the same rules whichever list it came from).
+    const periods: DexPeriod[] = f.DT_BOTH_PERIODS > 0 ? ['30d', '7d'] : [f.DT_PERIOD_DAYS <= 7 ? '7d' : '30d'];
+    let resting = false;
+    for (const period of periods) {
+      for (const style of rankingStyles(f)) {
+        if (resting || ctx.budget.remaining < 2) break;
+        try {
+          const part = await copyTraders(ctx.budget, period, f.DT_TRADERS_LIMIT, ctx.now, style);
+          answered += 1;
+          for (const card of part) {
+            if (known.has(card.wallet)) continue;
+            known.add(card.wallet);
+            cards.push(card);
+          }
+        } catch (error) {
+          if (error instanceof BudgetExceeded) throw error;
+          note(ctx, `DexTrading ranking (${style}, ${period}): ${errMsg(error)}`);
+          if (error instanceof RateLimited) resting = true; // the host is resting: the other calls would fail the same way
         }
-      } catch (error) {
-        if (error instanceof BudgetExceeded) throw error;
-        note(ctx, `DexTrading ranking (${style}): ${errMsg(error)}`);
-        if (error instanceof RateLimited) break; // the host is resting: the other styles would fail the same way
       }
     }
     if (answered > 0) ctx.kv.set('dt:rank:at', String(ctx.now));
@@ -236,6 +247,14 @@ export async function syncDexWallets(ctx: Ctx): Promise<DexSyncResult> {
         result.rejected += 1;
         continue;
       }
+      // The tokens this wallet bought while it was followed earlier are still on record: a wallet that was dropped for them is not
+      // taken back (it would be dropped again at once), and one whose record is good needs no quarantine.
+      const past = f.WALLET_TOKEN_CHECK > 0 ? await ledgerVerdict(ctx, card.wallet) : null;
+      if (past?.verdict.state === 'bad') {
+        statements.push(upsertStmt(ctx, card, 'rejected', verdict.score, past.verdict.reasons), hygieneStmt(ctx, card.wallet, 'bad', past.stats));
+        result.rejected += 1;
+        continue;
+      }
       const full = f.MAX_WATCHED_WALLETS > 0 && watched.length >= f.MAX_WATCHED_WALLETS;
       let replaced: { address: string; score: number; source: string } | undefined;
       if (full) {
@@ -254,10 +273,19 @@ export async function syncDexWallets(ctx: Ctx): Promise<DexSyncResult> {
         result.rejected += 1;
         continue;
       }
+      // Its tokens are usually not known yet: the wallet waits in quarantine (watched, noted, not copied) until enough of them are judged.
+      const proven = past?.verdict.state === 'ok';
+      const hygiene: HygieneNote | null =
+        past === null
+          ? null
+          : proven
+            ? { state: 'ok', stats: past.stats }
+            : { state: 'pending', checked: past.verdict.checked, minChecked: f.WALLET_TOKEN_MIN_CHECKED, requireProof: f.WALLET_TOKEN_REQUIRE_PROOF > 0 };
+      const hygieneWrite = (): D1Stmt[] => (past === null ? [] : [proven ? hygieneStmt(ctx, card.wallet, 'ok', past.stats) : pendingStmt(ctx, card.wallet)]);
       if (!replaced) {
-        statements.push(upsertStmt(ctx, card, 'watching', verdict.score, []));
+        statements.push(upsertStmt(ctx, card, 'watching', verdict.score, []), ...hygieneWrite());
         watched.push({ address: card.wallet, score: verdict.score, source: 'dextrading' });
-        ctx.out.push(msgDexWalletAdded(card, verdict.score, facts.get(card.wallet) ?? null, screen));
+        ctx.out.push(msgDexWalletAdded(card, verdict.score, facts.get(card.wallet) ?? null, screen, hygiene));
         result.added += 1;
         continue;
       }
@@ -266,9 +294,10 @@ export async function syncDexWallets(ctx: Ctx): Promise<DexSyncResult> {
         stmt(ctx.db, `UPDATE wallets SET status = 'rejected', reasons = ?, analyzed_at = ? WHERE address = ?`, JSON.stringify(why), ctx.now, replaced.address),
         upsertStmt(ctx, card, 'watching', verdict.score, []),
       );
+      statements.push(...hygieneWrite());
       watched.splice(watched.indexOf(replaced), 1, { address: card.wallet, score: verdict.score, source: 'dextrading' });
       ctx.out.push(msgWalletDropped(replaced.address, replaced.score, why));
-      ctx.out.push(msgDexWalletAdded(card, verdict.score, facts.get(card.wallet) ?? null, screen));
+      ctx.out.push(msgDexWalletAdded(card, verdict.score, facts.get(card.wallet) ?? null, screen, hygiene));
       result.added += 1;
       result.dropped += 1;
     }

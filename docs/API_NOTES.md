@@ -124,6 +124,19 @@ The 10 ms CPU limit on Free is the real risk: JSON parsing of API responses can 
 - honeypot.is `GET https://api.honeypot.is/v2/IsHoneypot?address=<addr>&chainID=56` -> `honeypotResult.isHoneypot`,
   `simulationSuccess`, `simulationResult.buyTax/sellTax` (percent), `summary.risk`.
 
+## Wallet token hygiene (`src/core/walletHygiene.ts`; researched 2026-12-21, NOT called live)
+- GoPlus `token_security` with SEVERAL tokens: `GET .../token_security/56?contract_addresses=<a>,<b>,<c>` -> `result[<lowercase addr>]` for each.
+  The vendor's SDKs join the addresses with `,`; third-party notes say about 100 per request. The bot sends at most 40. A token GoPlus
+  does not know is absent from `result` (or an empty object): both are read as "unknown", never as clean. `/selftest` probes it with two tokens.
+- Why the bot keeps its own ledger of the tokens a wallet buys instead of asking a service for the history of a BSC wallet:
+  Etherscan's V2 API (which replaced BscScan's) lists BNB Smart Chain as "Not Available" on the Free tier (docs.etherscan.io/supported-chains);
+  DexTrading's `trader_report_card` is described as: rank, profit, win rate, hold time, best coin, coins gone to zero, coins it is buying now, red flags, verdict
+  (no output schema is published, no list of the coins it traded is promised); `compare_traders` gives the coins several wallets bought in common (2-5 wallets, not a history);
+  `eth_getLogs` over weeks is refused or truncated by most node plans (the monitor itself reads at most 1000 blocks per run, about 7.5 minutes at 0.45 s per block).
+  Mobula's wallet trades are the one history source (optional key), used when present.
+- Token verdicts judge the CONTRACT only (honeypot / sell-block / owner powers / tax / verified source); liquidity, holder count and LP lock are left to the
+  buy-time security check, because a token that was fine when a wallet bought it and is dead today is not a scam.
+
 ## DEXTools (NOT verified)
 - v2 base is believed to be `https://public-api.dextools.io/{plan}/v2` with header `x-api-key`;
   paths believed to be `/ranking/bsc/gainers`, `/ranking/bsc/hotpools`, `/token/bsc/{address}/audit`.
@@ -146,6 +159,7 @@ The 10 ms CPU limit on Free is the real risk: JSON parsing of API responses can 
 1b. GoPlus `address_security` without a key (see above) and the real wording of DexTrading cautions: the red-flag list in `CRITICAL_CAUTION`
    (`src/core/dexScore.ts`) is a regex over words the vendor is said to use; a flag worded differently would only count as a mild caution.
    `/rejected` shows the reasons of every turned-away wallet, so a wrong rule is visible in the first days.
+1c. GoPlus `token_security` with a comma-separated list (wallet token hygiene): the answer shape is assumed to be the single-token shape with one entry per address.
 2. Mobula `percentageOfTotalSupply` units, and the Mobula chain parameter names (the client tries the variants and remembers the one that works).
 3. The `viem` package (`viem/accounts` `privateKeyToAccount().signTransaction`) was not installed in the build sandbox (network off); CI installs it and typechecks.
 4. The 10 ms CPU limit of Workers Free: could not be measured locally. Use Workers Paid for the full cycle.

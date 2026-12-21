@@ -281,17 +281,47 @@ test('stage 2 through DexTrading: a good wallet is watched with its card numbers
   assert.match(w.telegramText, /سن کیف پول، استریک برد و ROI در این منبع نیست/);
 });
 
-test('the ranking is read once per DT_RANK_EVERY_MIN (one call per style: day traders and swing traders), not every cycle', async () => {
+test('the ranking is read once per DT_RANK_EVERY_MIN (one call per style and window: day traders and swing traders, 30 and 7 days), not every cycle', async () => {
   w.dexTraders = [dexTrader(WALLET)];
   await runCycle(w.env, NOW);
-  assert.equal(rankingCalls(), 2);
-  assert.deepEqual(w.dexCalls.filter((c) => c.name === 'find_traders_to_copy').map((c) => c.args.style), ['dayTrader', 'swing']);
+  assert.equal(rankingCalls(), 4);
+  const asked = w.dexCalls.filter((c) => c.name === 'find_traders_to_copy').map((c) => `${c.args.period}:${c.args.style}`);
+  assert.deepEqual(asked, ['30d:dayTrader', '30d:swing', '7d:dayTrader', '7d:swing']);
   await runCycle(w.env, NOW + 10 * 60_000);
   await runCycle(w.env, NOW + 20 * 60_000);
-  assert.equal(rankingCalls(), 2, 'within the hour nothing is asked again');
+  assert.equal(rankingCalls(), 4, 'within the hour nothing is asked again');
   await runCycle(w.env, NOW + 61 * 60_000);
-  assert.equal(rankingCalls(), 4);
-  assert.equal(wallets().length, 1, 'the same wallet in both lists is one wallet');
+  assert.equal(rankingCalls(), 8);
+  assert.equal(wallets().length, 1, 'the same wallet in all four lists is one wallet');
+});
+
+test('DT_BOTH_PERIODS 0 reads only the window of DT_PERIOD_DAYS (the old behaviour: 2 calls per ranking)', async () => {
+  w.db.exec(`INSERT INTO kv (key, value, updated_at) VALUES ('filters', '{"DT_BOTH_PERIODS":0,"DT_PERIOD_DAYS":7}', 0)`);
+  w.dexTraders = [dexTrader(WALLET)];
+  await runCycle(w.env, NOW);
+  assert.deepEqual(w.dexCalls.filter((c) => c.name === 'find_traders_to_copy').map((c) => `${c.args.period}:${c.args.style}`), ['7d:dayTrader', '7d:swing']);
+});
+
+test('both ranking windows widen the pool: a trader that only the 7-day list shows is found too', async () => {
+  const hot = addr(0x7a1);
+  w.dexTraders = [dexTrader(WALLET)];
+  const answer = w.net.callsTo('dextrading.com');
+  assert.equal(answer.length, 0);
+  // the 30-day list shows WALLET, the 7-day list shows `hot`
+  w.net.on('dextrading.com/api/mcp', (call: any) => {
+    const name = String(call.body?.params?.name);
+    const args = call.body?.params?.arguments ?? {};
+    w.dexCalls.push({ name, args });
+    const traders = name === 'find_traders_to_copy' ? (args.period === '7d' ? [dexTrader(hot)] : [dexTrader(WALLET)]) : [];
+    const payload = name === 'find_traders_to_copy' ? { traders } : { coins: [] };
+    return { jsonrpc: '2.0', id: 1, result: { content: [{ type: 'text', text: JSON.stringify(payload) }] } };
+  });
+  await runCycle(w.env, NOW);
+  assert.deepEqual(
+    wallets().map((r) => r.address).sort(),
+    [WALLET, hot].sort(),
+    'with only the 30-day list the second wallet would never have been seen',
+  );
 });
 
 test('a watched DexTrading wallet is dropped only after two failing rankings in a row, and a good one resets the count', async () => {

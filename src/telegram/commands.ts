@@ -18,6 +18,8 @@ import { fetchMarkets } from '../sources/dexscreener.ts';
 import { paprikaMarket } from '../sources/dexpaprika.ts';
 import { copyTraders, smartMoneyCoins } from '../sources/dextrading.ts';
 import { hasMetrics, judgeCard } from '../core/dexScore.ts';
+import { classifyToken } from '../core/walletHygiene.ts';
+import { tokenSecurityBatch } from '../sources/goplusTokens.ts';
 import { trendingTokens } from '../sources/geckoterminal.ts';
 import { makeDextools } from '../sources/dextools.ts';
 import type { Env } from '../types.ts';
@@ -91,7 +93,7 @@ const HELP = [
   '<code>/set BUY_AMOUNT_USD 10</code> مبلغ خرید هر ارز · <code>/set MAX_OPEN_POSITIONS 3</code> معامله‌ی هم‌زمان',
   '',
   '<b>فیلترها</b>',
-  '/filters — مبلغ خرید، تعداد معامله و همه‌ی آستانه‌ها',
+  '/filters — مبلغ خرید، تعداد معامله و همه‌ی آستانه‌ها (گروه «سلامت توکن‌های کیف پول» = فیلتر ضد اسکم)',
   '<code>/set NAME VALUE</code> تغییر یک مقدار · <code>/reset [NAME]</code> بازگشت به پیش‌فرض',
   '',
   '/selftest — بررسی اتصال به DexTrading، DexScreener، DexPaprika، GeckoTerminal، GoPlus، honeypot.is و RPC (Mobula اختیاری)',
@@ -127,6 +129,10 @@ async function status(ctx: Ctx): Promise<string> {
   }
   lines.push('');
   lines.push(`👛 کیف پول‌ها: ${w.watching ?? 0} در واچ‌لیست · ${w.queued ?? 0} در صف · ${w.paused ?? 0} بی‌صدا · ${w.rejected ?? 0} ردشده`);
+  if (ctx.cfg.filters.WALLET_TOKEN_CHECK > 0) {
+    const quarantined = (await one<{ n: number }>(ctx.db, `SELECT COUNT(*) AS n FROM wallets WHERE status = 'watching' AND hyg_state = 'pending'`))?.n ?? 0;
+    if (quarantined > 0) lines.push(`🧪 قرنطینه‌ی سلامت توکن: ${quarantined} کیف پول ${ctx.cfg.filters.WALLET_TOKEN_REQUIRE_PROOF > 0 ? '(رصد می‌شوند ولی تا بررسی توکن‌هایشان کپی نمی‌شوند)' : '(کپی می‌شوند ولی توکن‌هایشان هنوز بررسی نشده)'}`);
+  }
   lines.push(`🔎 توکن‌ها: ${t.passed ?? 0} عبورکرده · ${t.rejected ?? 0} ردشده`);
   lines.push(`📈 موقعیت‌های فعال: ${p.paper ?? 0} شبیه‌سازی · ${p.live ?? 0} واقعی · ${p.watch ?? 0} فقط رصد · سیگنال در انتظار: ${pending}`);
   if (ctx.env.MOBULA_API_KEY) lines.push(`🔑 اعتبار Mobula امروز: ${ctx.kv.num(`mobula:credits:${utcDay(ctx.now)}`)} از ${ctx.cfg.filters.MOBULA_DAILY_CREDITS}`);
@@ -155,20 +161,27 @@ async function wallets(ctx: Ctx, args: string[]): Promise<string> {
   const n = Math.min(30, Math.max(1, Number(args[0]) || 15));
   const rows = await all<WalletRowFull>(ctx.db, `SELECT * FROM wallets WHERE status IN ('watching', 'paused') ORDER BY score DESC LIMIT ?`, n);
   if (rows.length === 0) return 'هنوز کیف پولی در واچ‌لیست نیست. کشف کیف پول‌ها در چرخه‌ی ۱۰ دقیقه‌ای انجام می‌شود (از DexTrading، و در صورت داشتن کلید از Mobula). با <code>/add 0x…</code> هم می‌توانید دستی اضافه کنید.';
+  const quarantine = ctx.cfg.filters.WALLET_TOKEN_CHECK > 0 && ctx.cfg.filters.WALLET_TOKEN_REQUIRE_PROOF > 0;
+  let anyQuarantined = false;
   const lines = [`👛 <b>واچ‌لیست</b> (${rows.length} کیف پول برتر)`];
   if (manualWallets(ctx.kv)) lines.push('⚠️ حالت manual روشن است و این واچ‌لیست فعلاً کپی نمی‌شود (/manual · /auto).');
   rows.forEach((w, i) => {
     const stats = w.source === 'manual' && w.win_rate === null ? 'اضافه‌شده‌ی دستی' : `Win ${((w.win_rate ?? 0) * 100).toFixed(0)}% · PnL ${usd(w.realized_pnl_usd ?? 0)} · ${w.closed_tokens ?? 0} توکن`;
-    lines.push(`${i + 1}. ${walletLink(w.address)}${w.status === 'paused' ? ' 🔇' : ''} — امتیاز <b>${w.score}</b> · ${stats}`);
+    const quarantined = quarantine && w.status === 'watching' && w.hyg_state === 'pending';
+    lines.push(`${i + 1}. ${walletLink(w.address)}${w.status === 'paused' ? ' 🔇' : ''}${quarantined ? ' 🧪' : ''} — امتیاز <b>${w.score}</b> · ${stats}`);
+    if (quarantined) anyQuarantined = true;
   });
+  if (anyQuarantined) lines.push('🧪 = قرنطینه‌ی سلامت توکن: رصد می‌شود ولی تا بررسی توکن‌هایش کپی نمی‌شود (جزئیات: /wallet 0x…)');
   return lines.join('\n');
 }
 
 /** The wallets the bot turned away lately, each with the exact reasons: the way to see which rule does the work and which one needs tuning. */
 async function rejected(ctx: Ctx, args: string[]): Promise<string[]> {
   const n = Math.min(30, Math.max(1, Number(args[0]) || 10));
-  const rows = await all<WalletRowFull>(ctx.db, `SELECT * FROM wallets WHERE status = 'rejected' ORDER BY analyzed_at DESC LIMIT ?`, n);
+  const recent = await all<WalletRowFull>(ctx.db, `SELECT * FROM wallets WHERE status = 'rejected' ORDER BY analyzed_at DESC LIMIT 100`);
+  const rows = recent.slice(0, n);
   if (rows.length === 0) return ['هنوز کیف پولی رد نشده است.'];
+  const summary = ruleSummary(recent);
   const blocks = rows.map((w) => {
     let reasons: string[] = [];
     try {
@@ -180,7 +193,69 @@ async function rejected(ctx: Ctx, args: string[]): Promise<string[]> {
     const stats = w.win_rate === null ? '' : ` · Win ${(w.win_rate * 100).toFixed(0)}% · PnL ${usd(w.realized_pnl_usd ?? 0)} · ${w.closed_tokens ?? 0} توکن`;
     return [`${walletLink(w.address)} (${w.source}${w.analyzed_at ? `, ${dur(ctx.now - w.analyzed_at)} پیش` : ''}) — امتیاز ${w.score}${stats}`, ...reasons.slice(0, 4).map((r) => `   • ${esc(r.slice(0, 140))}`)].join('\n');
   });
-  return splitBlocks(`🚫 <b>آخرین کیف پول‌های ردشده</b> (${rows.length}) — هر کدام با دلیل دقیق. برای نرم‌تر کردن یک قانون: <code>/set NAME VALUE</code> (فهرست: /filters)`, blocks);
+  return splitBlocks(
+    `🚫 <b>آخرین کیف پول‌های ردشده</b> (${rows.length}) — هر کدام با دلیل دقیق. برای نرم‌تر کردن یک قانون: <code>/set NAME VALUE</code> (فهرست: /filters)`,
+    summary === '' ? blocks : [summary, ...blocks],
+  );
+}
+
+/** "win rate 52% < 58%" and "win rate 49% < 58%" are one rule: the numbers are replaced so that the rules can be counted. */
+export function ruleOf(reason: string): string {
+  return reason.replace(/\$?-?\d[\d,.]*[kmb%]?/gi, '#').replace(/\s+/g, ' ').trim().slice(0, 90);
+}
+
+/**
+ * The rules that can be softened with /set, written the way ruleOf() writes a reason (numbers replaced by #). A rule that guards
+ * against bots, insiders and scams (red flags, scalper style, a contract address, GoPlus address flags, MEV, "too good to be true")
+ * has no entry on purpose: it should not be softened.
+ */
+const RULE_HINTS: [RegExp, string][] = [
+  [/only "good pick" is accepted/, 'DT_REQUIRE_GOOD_PICK'],
+  [/^win rate # < #$/, 'MIN_WIN_RATE_PCT'],
+  [/^only # closed coins < #$/, 'DT_MIN_CLOSED'],
+  [/^only # closed tokens < #$/, 'MIN_CLOSED_TOKENS'],
+  [/^profit taken # < #$/, 'MIN_REALIZED_PNL_USD'],
+  [/^realised PnL # < #$/, 'MIN_REALIZED_PNL_USD'],
+  [/^# cautions: /, 'DT_MAX_CAUTIONS'],
+  [/^score # < #$/, 'DT_MIN_SCORE'],
+  [/^median hold # min/, 'MIN_MEDIAN_HOLD_MIN'],
+  [/^ROI # < #$/, 'MIN_ROI_PCT'],
+  [/^inactive for # days$/, 'MAX_INACTIVE_DAYS'],
+  [/^one coin gave # of the profit$/, 'DT_MAX_BEST_COIN_SHARE_PCT'],
+  [/^profit with unsold coins # is under #/, 'DT_MIN_ALLIN_RATIO'],
+  [/coins went to zero/, 'DT_MAX_ZERO_COINS_PCT'],
+  [/^profit per coin # > #/, 'DT_MAX_AVG_PROFIT_USD'],
+  [/^only # transactions ever sent/, 'MIN_WALLET_TXS'],
+  [/^holds only # BNB/, 'MIN_WALLET_BNB'],
+  [/^wallet age #d < #d$/, 'MIN_WALLET_AGE_DAYS'],
+  [/^# active days < #$/, 'MIN_ACTIVE_DAYS'],
+  [/^best win streak # < #$/, 'MIN_WIN_STREAK'],
+  [/^watchlist is full/, 'MAX_WATCHED_WALLETS'],
+  [/tokens it bought are scam-grade/, 'WALLET_TOKEN_MIN_SAFE_PCT'],
+  [/tokens it bought are clean/, 'WALLET_TOKEN_MIN_CLEAN_PCT'],
+];
+
+/** Which rules turned the most wallets away, and the setting that softens each one: the quickest way to see what keeps the watchlist small. */
+export function ruleSummary(rows: WalletRowFull[]): string {
+  const counts = new Map<string, number>();
+  for (const w of rows) {
+    let reasons: string[] = [];
+    try {
+      const parsed = JSON.parse(w.reasons) as unknown;
+      if (Array.isArray(parsed)) reasons = parsed.map(String);
+    } catch {
+      /* no readable reasons */
+    }
+    // the "e.g. TOKEN (...)" line of a token-hygiene verdict is an illustration, not a rule
+    for (const rule of new Set(reasons.filter((r) => !r.startsWith('e.g. ')).map(ruleOf))) counts.set(rule, (counts.get(rule) ?? 0) + 1);
+  }
+  const top = [...counts].sort((a, b) => b[1] - a[1]).slice(0, 6);
+  if (top.length === 0) return '';
+  const lines = top.map(([rule, count]) => {
+    const hint = RULE_HINTS.find(([pattern]) => pattern.test(rule))?.[1];
+    return `• ${count} کیف پول: ${esc(rule)}${hint ? ` ← <code>${hint}</code>` : ''}`;
+  });
+  return [`📊 <b>بیشترین دلیل‌های رد شدن</b> (از ${rows.length} کیف پول اخیر؛ جلوی هر قانونی که شل‌شدنی است نام تنظیمش آمده):`, ...lines].join('\n');
 }
 
 /** A header and list blocks as messages under the Telegram limit; a block is never cut in two. */
@@ -209,6 +284,7 @@ async function walletDetail(ctx: Ctx, args: string[]): Promise<string> {
   lines.push(`امتیاز ${w.score} · Win ${((w.win_rate ?? 0) * 100).toFixed(0)}% · PnL ${usd(w.realized_pnl_usd ?? 0)} · ROI ${w.roi === null ? '—' : pct(w.roi * 100)}`);
   lines.push(`${w.closed_tokens ?? 0} توکن بسته‌شده · ${w.big_wins ?? '—'} برد بالای +۵۰٪ · بهترین رشته‌ی برد ${w.win_streak ?? '—'} · ${w.active_days ?? '—'} روز فعال · سن ${w.wallet_age_days === null ? '—' : w.wallet_age_days.toFixed(0) + ' روز'}`);
   lines.push(`پمپ‌های کشف‌شده‌ای که در آن‌ها سود کرده: ${hits}`);
+  lines.push(...(await hygieneDetail(ctx, w)));
   try {
     const reasons = JSON.parse(w.reasons) as string[];
     if (reasons.length > 0) lines.push('دلیل: ' + esc(reasons.slice(0, 3).join(' ؛ ')));
@@ -220,6 +296,38 @@ async function walletDetail(ctx: Ctx, args: string[]): Promise<string> {
     for (const s of recent) lines.push(`• ${tokenLink(s.symbol, s.token)} — ${s.state} (${dur(ctx.now - s.bought_at)} پیش)`);
   }
   return lines.join('\n');
+}
+
+const LEVEL_ICON: Record<string, string> = { clean: '🟢', risky: '🟡', scam: '🔴' };
+
+/** What the token-hygiene check says about a wallet, with its latest tokens (🟢 clean · 🟡 risky · 🔴 scam · ⚪ not judged yet). */
+async function hygieneDetail(ctx: Ctx, w: WalletRowFull): Promise<string[]> {
+  const f = ctx.cfg.filters;
+  if (w.source === 'manual') return ['🧪 سلامت توکن‌ها: این کیف پول را خودتان اضافه کرده‌اید؛ توکن‌هایش قضاوت نمی‌شود.'];
+  const counts = `${w.hyg_clean ?? 0} سالم · ${w.hyg_risky ?? 0} پرریسک · ${w.hyg_scam ?? 0} اسکم از ${w.hyg_checked ?? 0} توکن بررسی‌شده`;
+  const head =
+    w.hyg_state === 'ok'
+      ? `🧪 سلامت توکن‌ها: ✅ تأیید شده (${counts})`
+      : w.hyg_state === 'pending'
+        ? `🧪 سلامت توکن‌ها: ⏳ قرنطینه — ${counts}؛ ${f.WALLET_TOKEN_MIN_CHECKED} توکن لازم است${f.WALLET_TOKEN_REQUIRE_PROOF > 0 ? ' و تا آن موقع کپی نمی‌شود' : ''}`
+        : w.hyg_state === 'bad'
+          ? `🧪 سلامت توکن‌ها: ❌ رد شد (${counts})`
+          : f.WALLET_TOKEN_CHECK > 0
+            ? `🧪 سلامت توکن‌ها: هنوز توکن کافی بررسی نشده (${counts}). این کیف پول قبل از این فیلتر انتخاب شده و کپی می‌شود؛ اگر توکن‌هایش بد درآمد حذف می‌شود.`
+            : '🧪 سلامت توکن‌ها: فیلتر خاموش است (WALLET_TOKEN_CHECK = 0)';
+  const tokens = await all<{ token: string; symbol: string | null; level: string | null; sec_ok: number | null; last_seen_at: number }>(
+    ctx.db,
+    `SELECT wt.token AS token, COALESCE(th.symbol, wt.symbol) AS symbol, th.level AS level, tk.sec_ok AS sec_ok, wt.last_seen_at AS last_seen_at
+     FROM wallet_tokens wt LEFT JOIN token_hygiene th ON th.token = wt.token LEFT JOIN tokens tk ON tk.address = wt.token
+     WHERE wt.wallet = ? ORDER BY wt.last_seen_at DESC LIMIT 8`,
+    w.address,
+  );
+  const out = [head];
+  if (tokens.length > 0) {
+    out.push('آخرین توکن‌هایی که خریده:');
+    for (const t of tokens) out.push(`${LEVEL_ICON[t.level ?? ''] ?? (t.sec_ok === 1 ? '🟢' : '⚪')} ${tokenLink(t.symbol, t.token)} · ${dur(ctx.now - t.last_seen_at)} پیش`);
+  }
+  return out;
 }
 
 async function addWallet(ctx: Ctx, args: string[]): Promise<string> {
@@ -337,7 +445,8 @@ const GROUPS: { title: string; keys: FilterKey[] }[] = [
   { title: 'امنیت توکن', keys: ['MAX_BUY_TAX_PCT', 'MAX_SELL_TAX_PCT', 'MAX_CREATOR_PCT', 'MAX_OWNER_PCT', 'MAX_TOP10_PCT', 'MIN_LP_LOCKED_PCT', 'MIN_HOLDERS', 'TOKEN_RECHECK_MIN'] },
   { title: 'سیگنال خرید', keys: ['SIGNAL_MIN_TOKEN_AGE_MIN', 'SIGNAL_MIN_LIQUIDITY_USD', 'SIGNAL_REQUIRE_PUMP', 'MAX_CHASE_PCT', 'MIN_LEADER_BUY_USD', 'MAX_SIGNAL_DELAY_MIN', 'NOTIFY_REJECTED'] },
   { title: 'مرحله ۲ — انتخاب کیف پول', keys: ['CANDIDATE_MIN_PNL_USD', 'CANDIDATE_MAX_SUPPLY_PCT', 'CANDIDATE_MAX_PER_TOKEN', 'WALLET_HISTORY_DAYS', 'WALLET_MAX_PAGES', 'MIN_WALLET_AGE_DAYS', 'MIN_CLOSED_TOKENS', 'MAX_CLOSED_TOKENS', 'MIN_WIN_RATE_PCT', 'MAX_WIN_RATE_PCT', 'MIN_REALIZED_PNL_USD', 'MIN_ROI_PCT', 'MIN_ACTIVE_DAYS', 'MIN_PROFITABLE_DAY_PCT', 'MIN_WIN_STREAK', 'MAX_TRADES_PER_ACTIVE_DAY', 'MIN_MEDIAN_HOLD_MIN', 'MAX_MEV_SHARE_PCT', 'MAX_INACTIVE_DAYS', 'MIN_SCORE', 'MAX_WATCHED_WALLETS', 'REEVAL_HOURS'] },
-  { title: 'کیف پول از DexTrading', keys: ['DT_ENABLED', 'DT_PERIOD_DAYS', 'DT_RANK_EVERY_MIN', 'DT_TRADERS_LIMIT', 'DT_MIN_CLOSED', 'DT_MIN_ALLIN_RATIO', 'DT_MAX_CAUTIONS', 'DT_MAX_BEST_COIN_SHARE_PCT', 'DT_MAX_ZERO_COINS_PCT', 'DT_MAX_AVG_PROFIT_USD', 'DT_REQUIRE_GOOD_PICK', 'DT_ALLOW_SWING', 'DT_ALLOW_SCALPER', 'DT_ALLOW_HOLDER', 'DT_ONCHAIN_CHECK', 'DT_ADDRESS_SCREEN', 'MIN_WALLET_TXS', 'MAX_WALLET_TXS', 'MIN_WALLET_BNB', 'DT_MIN_SCORE', 'DT_RECHECK_PER_CYCLE', 'DT_COINS_EVERY_MIN', 'DT_COINS_LIMIT'] },
+  { title: 'کیف پول از DexTrading', keys: ['DT_ENABLED', 'DT_PERIOD_DAYS', 'DT_BOTH_PERIODS', 'DT_RANK_EVERY_MIN', 'DT_TRADERS_LIMIT', 'DT_MIN_CLOSED', 'DT_MIN_ALLIN_RATIO', 'DT_MAX_CAUTIONS', 'DT_MAX_BEST_COIN_SHARE_PCT', 'DT_MAX_ZERO_COINS_PCT', 'DT_MAX_AVG_PROFIT_USD', 'DT_REQUIRE_GOOD_PICK', 'DT_ALLOW_SWING', 'DT_ALLOW_SCALPER', 'DT_ALLOW_HOLDER', 'DT_ONCHAIN_CHECK', 'DT_ADDRESS_SCREEN', 'MIN_WALLET_TXS', 'MAX_WALLET_TXS', 'MIN_WALLET_BNB', 'DT_MIN_SCORE', 'DT_RECHECK_PER_CYCLE', 'DT_COINS_EVERY_MIN', 'DT_COINS_LIMIT'] },
+  { title: 'سلامت توکن‌های کیف پول (ضد اسکم)', keys: ['WALLET_TOKEN_CHECK', 'WALLET_TOKEN_REQUIRE_PROOF', 'WALLET_TOKEN_MIN_CHECKED', 'WALLET_TOKEN_MIN_CLEAN_PCT', 'WALLET_TOKEN_MIN_SAFE_PCT', 'WALLET_TOKEN_MAX_TOKENS', 'WALLET_TOKEN_LOOKBACK_DAYS'] },
   { title: 'خروج از موقعیت', keys: ['TAKE_PROFIT_PCT', 'STOP_LOSS_PCT', 'TRAIL_ACTIVATE_PCT', 'TRAIL_PCT', 'MAX_HOLD_HOURS', 'LIQUIDITY_DROP_EXIT_PCT', 'COPY_SELL_PCT'] },
   { title: 'سرعت و بودجه', keys: ['REPORT_EVERY_MIN', 'DAILY_REPORT_HOUR', 'MOBULA_DAILY_CREDITS', 'MAX_TOKENS_PER_CYCLE', 'MAX_WALLETS_PER_CYCLE', 'MARKET_FALLBACK_MAX', 'SECURITY_MIN_SOURCES'] },
 ];
@@ -386,6 +495,7 @@ async function resetFilter(ctx: Ctx, args: string[], msg: Incoming): Promise<str
 // ---------------------------------------------------------------- self test
 
 const CAKE = '0x0e09fabb73bd3ade0a17ecc321fd13a19e81ce82';
+const BSC_ETH = '0x2170ed0880ac9a755fd29b2688956bd959f933f8'; // ETH on BSC: a second well-known token for the batch probe
 
 /** One quick call to every service the bot depends on. This is how a new deployment is verified. */
 async function selftest(ctx: Ctx): Promise<string> {
@@ -444,6 +554,14 @@ async function selftest(ctx: Ctx): Promise<string> {
     if (r.status === 'unavailable') throw new Error(r.verdict.reasons.join(' ؛ '));
     return `هر دو پاسخ دادند (${r.status})`;
   });
+  if (f.WALLET_TOKEN_CHECK > 0) {
+    await check('GoPlus — بررسی دسته‌ای توکن‌ها (فیلتر سلامت توکن‌های کیف پول)', async () => {
+      const answers = await tokenSecurityBatch(ctx.budget, [CAKE, BSC_ETH]);
+      const judged = [...answers.values()].map((raw) => classifyToken(raw, f)).filter((v) => v.level !== 'unknown');
+      if (judged.length === 0) throw new Error('جواب داد ولی برای توکن‌های آزمایشی داده‌ای نداشت (فرمت عوض شده؟)');
+      return `${judged.length} از ${answers.size} توکن در یک درخواست قضاوت شد`;
+    });
+  } else lines.push('➖ فیلتر سلامت توکن‌های کیف پول خاموش است (WALLET_TOKEN_CHECK = 0)');
   if (f.DT_ADDRESS_SCREEN > 0) {
     await check('GoPlus — غربال آدرس کیف پول', async () => {
       const flags = await screenAddress(ctx.budget, PANCAKE_V2_ROUTER); // a well-known address: it must come back clean

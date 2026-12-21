@@ -9,6 +9,7 @@ import { managePositions } from './positions.ts';
 import { maybeDailyReport, sendPeriodicReport, type CycleSummary } from './report.ts';
 import { evaluateSignals } from './signals.ts';
 import { syncDexWallets } from './dtWallets.ts';
+import { runHygiene } from './walletHygiene.ts';
 import { analyzeWallets, makeMobula, queueWalletsFromTokens } from './wallets.ts';
 
 /** Runs one phase. A failing phase is noted (and reported once an hour) but never stops the phases after it. */
@@ -61,6 +62,8 @@ export function runCycle(env: Env, now: number = Date.now()): Promise<Ctx | null
         } else if (ctx.cfg.filters.DT_ENABLED <= 0) {
           note(ctx, 'wallet discovery is off: DT_ENABLED is 0 and MOBULA_API_KEY is not set');
         }
+        // the company a wallet keeps: its tokens are judged, wallets with scam tokens are dropped, quarantined wallets that are good are released
+        await phase(ctx, 'wallet-hygiene', () => runHygiene(ctx));
       }
       await phase(ctx, 'housekeeping', () => housekeeping(ctx));
       await phase(ctx, 'report', async () => {

@@ -1,4 +1,4 @@
-// Row types of the database tables (see migrations/0001_init.sql).
+// Row types of the database tables (see migrations/0001_init.sql and 0002_wallet_hygiene.sql).
 
 import type { SecurityVerdict, TokenMarket } from '../types.ts';
 
@@ -85,6 +85,13 @@ export interface WalletRowFull {
   added_at: number;
   analyzed_at: number | null;
   next_check_at: number;
+  // token hygiene (migrations/0002): hyg_state is null for a wallet that was followed before the check existed
+  hyg_state: string | null;
+  hyg_checked: number | null;
+  hyg_clean: number | null;
+  hyg_risky: number | null;
+  hyg_scam: number | null;
+  hyg_at: number | null;
 }
 
 

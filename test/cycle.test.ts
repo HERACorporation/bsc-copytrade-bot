@@ -47,8 +47,16 @@ test('full 10-minute cycle: pumped token -> security -> trader wallets -> histor
   assert.deepEqual(w.net.unmatched, []);
   assert.equal(w.net.count('geckoterminal.com'), 3);
   assert.equal(w.net.count('api.dexscreener.com'), 1);
-  assert.equal(w.net.count('gopluslabs.io'), 1);
+  assert.equal(w.net.count('gopluslabs.io'), 2, 'one security check of the token + one batched check of the tokens the new wallet traded');
+  assert.equal(w.goplusCalls.length, 2);
+  // the fixture history has 20 tokens, one per ~2 days: 14 of them are inside the 30-day look-back, and they go to GoPlus together
+  assert.equal(w.goplusCalls[1]!.length, 14, 'the tokens of the wallet go to GoPlus in one request, not one request each');
   assert.equal(w.net.count('honeypot.is'), 1);
+  // the company the wallet keeps: all of those tokens are clean, so it joined the watchlist as verified (no quarantine)
+  assert.equal(wallet.hyg_state, 'ok');
+  assert.equal(wallet.hyg_clean, 14);
+  assert.equal(wallet.hyg_scam, 0);
+  assert.match(w.telegramText, /سلامت توکن‌ها: ✅ از 14 توکنی که خریده 14 سالم/);
   // the Telegram token is only ever in the URL, never in a body
   for (const call of w.net.callsTo('api.telegram.org')) assert.ok(!JSON.stringify(call.body).includes('TEST-TOKEN'));
 });

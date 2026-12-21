@@ -5,6 +5,7 @@ import { all, stmt } from '../db.ts';
 import type { D1Stmt } from '../types.ts';
 import { note, type Ctx } from './ctx.ts';
 import { classifyTx, type Flow } from './classify.ts';
+import { ledgerBuyStmt } from './walletHygiene.ts';
 
 const CONFIRMATIONS = 1; // blocks to wait before reading (BSC finalises within a couple of blocks)
 const MAX_RANGE = 1000; // blocks per run (about 7.5 minutes); a longer outage is skipped, old buys are stale anyway
@@ -33,7 +34,13 @@ export async function monitorWallets(ctx: Ctx): Promise<MonitorResult | null> {
   }
   // Buys are copied only from the followed wallets (manual mode: the chosen ones). Whoever an open position was copied
   // from stays watched for his sale, even when he is no longer followed.
-  const followed = ctx.cfg.manual ?? (await all<{ address: string }>(ctx.db, `SELECT address FROM wallets WHERE status = 'watching'`)).map((r) => r.address);
+  const f = ctx.cfg.filters;
+  const watchRows = ctx.cfg.manual === null ? await all<{ address: string; source: string; hyg_state: string | null }>(ctx.db, `SELECT address, source, hyg_state FROM wallets WHERE status = 'watching'`) : [];
+  const followed = ctx.cfg.manual ?? watchRows.map((r) => r.address);
+  // Wallets in quarantine (their tokens are not judged yet, see walletHygiene.ts) are watched and their buys are noted, but not copied.
+  const quarantined = new Set(
+    f.WALLET_TOKEN_CHECK > 0 && f.WALLET_TOKEN_REQUIRE_PROOF > 0 ? watchRows.filter((r) => r.hyg_state === 'pending' && r.source !== 'manual').map((r) => r.address) : [],
+  );
   const leaders = await all<{ leader: string }>(ctx.db, `SELECT DISTINCT leader FROM positions WHERE status IN ('opening', 'open')`);
   const copied = new Set(followed);
   const wallets = [...new Set([...followed, ...leaders.map((r) => r.leader)])];
@@ -118,6 +125,9 @@ export async function monitorWallets(ctx: Ctx): Promise<MonitorResult | null> {
     if (flow.kind === 'buy') {
       if (!copied.has(flow.wallet)) continue;
       result.buys += 1;
+      // the token joins the wallet's history, whether or not the buy is copied (the hygiene job judges the tokens later)
+      if (f.WALLET_TOKEN_CHECK > 0) statements.push(ledgerBuyStmt(ctx, flow.wallet, flow.token, boughtAt));
+      if (quarantined.has(flow.wallet)) continue;
       statements.push(
         stmt(
           ctx.db,

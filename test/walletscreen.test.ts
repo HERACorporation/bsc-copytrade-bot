@@ -195,7 +195,11 @@ test('/rejected lists the turned-away wallets with every reason, newest first', 
   assert.match(text, /seconds or minutes/);
   assert.match(text, /whale or insider scale/);
   assert.ok(text.includes(scalper) && text.includes(whale), 'both wallets are linked');
-  assert.equal((await say('/rejected 1')).split('\n\n').length, 2, 'the count limits the list: a header and one wallet');
+  assert.equal((await say('/rejected 1')).split('\n\n').length, 3, 'the count limits the list: a header, the summary of the rules and one wallet');
+  // the summary counts the rules over the recent wallets (numbers replaced) and names the setting of a rule that can be softened
+  assert.match(text, /بیشترین دلیل‌های رد شدن/);
+  assert.match(text, /1 کیف پول: profit per coin # &gt; #: whale or insider scale, its trades cannot be followed ← <code>DT_MAX_AVG_PROFIT_USD<\/code>/);
+  assert.doesNotMatch(text, /seconds or minutes[^\n]*← <code>/, 'a rule that guards against bots and scams has no setting named next to it');
 });
 
 test('/rejected_tokens lists the tokens the security check turned away, with the reasons', async () => {

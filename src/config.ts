@@ -60,7 +60,8 @@ export const FILTER_DEFAULTS = {
   // stage 2 through DexTrading (free, no key): ranked BNB Chain traders and their report cards.
   // The card has no wallet age, streak or ROI, so it is judged on its own fields (win rate, profit, hold time, cautions...).
   DT_ENABLED: 1, // 0 = do not use DexTrading
-  DT_PERIOD_DAYS: 30, // ranking window: 7 or 30
+  DT_PERIOD_DAYS: 30, // ranking window: 7 or 30 (only used when DT_BOTH_PERIODS is 0)
+  DT_BOTH_PERIODS: 1, // 1 = read the 7-day AND the 30-day ranking (the server gives only 10 traders per list, so two windows double the candidates); 0 = only DT_PERIOD_DAYS
   DT_RANK_EVERY_MIN: 60, // how often the ranking is read
   DT_TRADERS_LIMIT: 10, // traders read per ranking call (the server allows 1-10)
   DT_MIN_CLOSED: 20, // wins + losses: fewer trades than this prove nothing
@@ -82,6 +83,15 @@ export const FILTER_DEFAULTS = {
   DT_RECHECK_PER_CYCLE: 2, // report-card re-checks of watched wallets per cycle
   DT_COINS_EVERY_MIN: 30, // how often the smart-money coin list feeds stage 1
   DT_COINS_LIMIT: 15,
+  // wallet token hygiene: does the wallet keep company with scam tokens? The tokens a followed wallet buys are judged by their
+  // contract flags (GoPlus): clean / risky (mintable, hidden owner, changeable tax ...) / scam (honeypot, owner can change balances ...).
+  WALLET_TOKEN_CHECK: 1, // 0 = off
+  WALLET_TOKEN_REQUIRE_PROOF: 1, // 1 = a new wallet is watched but NOT copied until enough of its tokens are judged and good; 0 = copied at once, dropped later if its tokens turn out bad
+  WALLET_TOKEN_MIN_CHECKED: 6, // tokens that must be judged before the wallet gets a verdict (fewer = still "pending")
+  WALLET_TOKEN_MIN_CLEAN_PCT: 65, // at least this share of the judged tokens must be clean (0 = off)
+  WALLET_TOKEN_MIN_SAFE_PCT: 90, // at least this share must be free of scam-grade flags (100 = not a single scam token; 0 = off)
+  WALLET_TOKEN_MAX_TOKENS: 25, // the wallet's most recent tokens that are judged
+  WALLET_TOKEN_LOOKBACK_DAYS: 30, // tokens older than this are not counted
   // exits
   TAKE_PROFIT_PCT: 100,
   STOP_LOSS_PCT: 30,

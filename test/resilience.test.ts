@@ -193,7 +193,7 @@ test('DexTrading answers 502: the cycle asks once, notes it, remembers the pause
     assert.ok(first);
     const asked = w.net.count('dextrading.com');
     assert.ok(asked >= 2 && asked <= 4, `asked ${asked} times (ranking + smart-money coins, one retry each)`);
-    assert.match(first.notes.join(' '), /DexTrading coins: HTTP 502 from dextrading\.com \(server down.*DexTrading ranking \(dayTrader\): dextrading\.com is down, resting 2 more min/);
+    assert.match(first.notes.join(' '), /DexTrading coins: HTTP 502 from dextrading\.com \(server down.*DexTrading ranking \(dayTrader, 30d\): dextrading\.com is down, resting 2 more min/);
     assert.match(w.db.row<any>(`SELECT value FROM kv WHERE key = 'cool:dextrading.com'`)!.value, new RegExp(`^${NOW + 120_000}:120000:outage$`));
     assert.equal(w.db.row<any>(`SELECT value FROM kv WHERE key = 'dt:rank:at'`), undefined, 'the ranking is asked again as soon as the pause is over');
 

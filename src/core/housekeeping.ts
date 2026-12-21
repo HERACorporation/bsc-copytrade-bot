@@ -13,6 +13,8 @@ export async function housekeeping(ctx: Ctx): Promise<void> {
     stmt(ctx.db, `DELETE FROM tokens WHERE status IN ('rejected', 'signal') AND last_checked_at < ?`, n - 7 * DAY_MS),
     stmt(ctx.db, `DELETE FROM tokens WHERE status = 'passed' AND last_checked_at < ?`, n - 60 * DAY_MS),
     stmt(ctx.db, `DELETE FROM wallet_hits WHERE seen_at < ?`, n - 60 * DAY_MS),
+    stmt(ctx.db, `DELETE FROM wallet_tokens WHERE last_seen_at < ?`, n - 90 * DAY_MS),
+    stmt(ctx.db, `DELETE FROM token_hygiene WHERE checked_at < ?`, n - 90 * DAY_MS),
     stmt(ctx.db, `DELETE FROM wallets WHERE status = 'rejected' AND analyzed_at < ?`, n - 30 * DAY_MS),
     stmt(ctx.db, `DELETE FROM positions WHERE status = 'closed' AND closed_at < ?`, n - 90 * DAY_MS),
     stmt(ctx.db, `DELETE FROM locks WHERE expires_at < ?`, n - 3_600_000),

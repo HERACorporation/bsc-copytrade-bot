@@ -29,6 +29,8 @@ export class World {
   dexDown = false;
   // security
   goplus: (token: string) => unknown = (t) => goplusOk(t);
+  goplusCalls: string[][] = []; // the tokens of every GoPlus token_security request (a batch has several)
+  goplusStatus = 200; // HTTP status of the GoPlus token check (the address check is a separate route)
   honeypot: () => unknown = () => honeypotOk();
   // GoPlus address check (the scam screen of wallets): flags per address (an address that is not listed is clean)
   addressFlags = new Map<string, Record<string, unknown>>();
@@ -115,7 +117,15 @@ export class World {
       const wanted = call.url.split('/tokens/v1/bsc/')[1]!.split(',').map((a) => a.toLowerCase());
       return wanted.filter((t) => this.pairs.has(t)).map((t) => dexPair({ token: t, pair: pairOf(t), createdAt: this.now - 3 * DAY, ...this.pairs.get(t) }));
     });
-    net.on('gopluslabs.io', (call) => this.goplus(/contract_addresses=(0x[0-9a-f]{40})/i.exec(call.url)![1]!.toLowerCase()));
+    net.on('gopluslabs.io', (call) => {
+      // one token, or a comma-separated batch (the wallet token-hygiene check): the answer holds one entry per token asked
+      const tokens = /contract_addresses=([0-9a-fx,]+)/i.exec(call.url)![1]!.toLowerCase().split(',');
+      this.goplusCalls.push(tokens);
+      if (this.goplusStatus !== 200) return new Response('{}', { status: this.goplusStatus });
+      const answers = tokens.map((t) => this.goplus(t) as { code?: number; result?: Record<string, unknown> });
+      if (tokens.length === 1) return answers[0];
+      return { ...answers[0], result: Object.assign({}, ...answers.map((a) => a?.result ?? {})) };
+    });
     net.on('honeypot.is', () => this.honeypot());
     net.on('gopluslabs.io/api/v1/address_security', (call) => {
       const address = /address_security\/(0x[0-9a-f]{40})/i.exec(call.url)![1]!.toLowerCase();
