@@ -19,6 +19,8 @@ import { paprikaMarket } from '../sources/dexpaprika.ts';
 import { copyTraders, smartMoneyCoins } from '../sources/dextrading.ts';
 import { hasMetrics, judgeCard } from '../core/dexScore.ts';
 import { classifyToken } from '../core/walletHygiene.ts';
+import { RULE_HINTS, ruleOf } from '../core/rules.ts';
+import { scanAddCommand, scanCommand } from './scan.ts';
 import { tokenSecurityBatch } from '../sources/goplusTokens.ts';
 import { trendingTokens } from '../sources/geckoterminal.ts';
 import { makeDextools } from '../sources/dextools.ts';
@@ -50,6 +52,8 @@ export const COMMAND_MENU: { command: string; description: string }[] = [
   { command: 'positions', description: 'موقعیت‌های باز و بسته' },
   { command: 'signals', description: 'آخرین سیگنال‌ها' },
   { command: 'filters', description: 'مبلغ خرید، تعداد معامله و فیلترها' },
+  { command: 'scan', description: 'کیف پول‌های معتبر یک توکن (با تاریخ/بازه)' },
+  { command: 'scan_add', description: 'افزودن نتیجه‌ی اسکن به واچ‌لیست' },
   { command: 'mywallet', description: 'کیف پول ربات و موجودی' },
   { command: 'setkey', description: 'ثبت private key کیف پول ربات' },
   { command: 'live', description: 'معامله‌ی واقعی (با تأیید)' },
@@ -75,6 +79,11 @@ const HELP = [
   '/rejected_tokens — توکن‌های ردشده و دلیل دقیق ردشدن هرکدام',
   '/positions — موقعیت‌های باز و آخرین بسته‌شده‌ها',
   '/signals — آخرین خریدهای کیف پول‌های واچ‌لیست',
+  '',
+  '<b>اسکن توکن</b> (کیف پول‌های معتبر یک توکن با فیلترهای /filters)',
+  '<code>/scan 0x…</code> کل تاریخچه · <code>/scan 0x… 1405/10/05 14:30</code> قبل از آن لحظه',
+  '<code>/scan 0x… 1405/10/04 10:00 تا 1405/10/05 18:00</code> فقط خریداران این بازه',
+  '<code>/scan_add 1 3</code> یا <code>/scan_add all</code> افزودن به واچ‌لیست',
   '',
   '<b>کنترل</b>',
   '<code>/add 0x…</code> افزودن دستی کیف پول · <code>/remove 0x…</code> حذف دائمی',
@@ -199,41 +208,7 @@ async function rejected(ctx: Ctx, args: string[]): Promise<string[]> {
   );
 }
 
-/** "win rate 52% < 58%" and "win rate 49% < 58%" are one rule: the numbers are replaced so that the rules can be counted. */
-export function ruleOf(reason: string): string {
-  return reason.replace(/\$?-?\d[\d,.]*[kmb%]?/gi, '#').replace(/\s+/g, ' ').trim().slice(0, 90);
-}
-
-/**
- * The rules that can be softened with /set, written the way ruleOf() writes a reason (numbers replaced by #). A rule that guards
- * against bots, insiders and scams (red flags, scalper style, a contract address, GoPlus address flags, MEV, "too good to be true")
- * has no entry on purpose: it should not be softened.
- */
-const RULE_HINTS: [RegExp, string][] = [
-  [/only "good pick" is accepted/, 'DT_REQUIRE_GOOD_PICK'],
-  [/^win rate # < #$/, 'MIN_WIN_RATE_PCT'],
-  [/^only # closed coins < #$/, 'DT_MIN_CLOSED'],
-  [/^only # closed tokens < #$/, 'MIN_CLOSED_TOKENS'],
-  [/^profit taken # < #$/, 'MIN_REALIZED_PNL_USD'],
-  [/^realised PnL # < #$/, 'MIN_REALIZED_PNL_USD'],
-  [/^# cautions: /, 'DT_MAX_CAUTIONS'],
-  [/^score # < #$/, 'DT_MIN_SCORE'],
-  [/^median hold # min/, 'MIN_MEDIAN_HOLD_MIN'],
-  [/^ROI # < #$/, 'MIN_ROI_PCT'],
-  [/^inactive for # days$/, 'MAX_INACTIVE_DAYS'],
-  [/^one coin gave # of the profit$/, 'DT_MAX_BEST_COIN_SHARE_PCT'],
-  [/^profit with unsold coins # is under #/, 'DT_MIN_ALLIN_RATIO'],
-  [/coins went to zero/, 'DT_MAX_ZERO_COINS_PCT'],
-  [/^profit per coin # > #/, 'DT_MAX_AVG_PROFIT_USD'],
-  [/^only # transactions ever sent/, 'MIN_WALLET_TXS'],
-  [/^holds only # BNB/, 'MIN_WALLET_BNB'],
-  [/^wallet age #d < #d$/, 'MIN_WALLET_AGE_DAYS'],
-  [/^# active days < #$/, 'MIN_ACTIVE_DAYS'],
-  [/^best win streak # < #$/, 'MIN_WIN_STREAK'],
-  [/^watchlist is full/, 'MAX_WATCHED_WALLETS'],
-  [/tokens it bought are scam-grade/, 'WALLET_TOKEN_MIN_SAFE_PCT'],
-  [/tokens it bought are clean/, 'WALLET_TOKEN_MIN_CLEAN_PCT'],
-];
+export { ruleOf };
 
 /** Which rules turned the most wallets away, and the setting that softens each one: the quickest way to see what keeps the watchlist small. */
 export function ruleSummary(rows: WalletRowFull[]): string {
@@ -636,6 +611,8 @@ const HANDLERS: Record<string, Handler> = {
   signals: (ctx) => signals(ctx),
   close: (ctx, a) => closePosition(ctx, a),
   filters: (ctx) => filters(ctx),
+  scan: (ctx, a) => scanCommand(ctx, a),
+  scan_add: (ctx, a) => scanAddCommand(ctx, a),
   set: (ctx, a, msg) => setFilter(ctx, a, msg),
   reset: (ctx, a, msg) => resetFilter(ctx, a, msg),
   setkey: (ctx, a, msg) => setKey(ctx, a, msg),

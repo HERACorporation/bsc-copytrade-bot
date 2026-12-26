@@ -28,7 +28,7 @@ const MAX_BODY_BYTES = 1_000_000;
  * A Node process has no such caps, so without an explicit value here a run would be cut short for no reason.
  * (README: 900 is the value for a plan without those caps.) Set either variable in Railway to override.
  */
-export const RAILWAY_DEFAULTS: Record<string, string> = { SUBREQUEST_LIMIT: '900', D1_QUERY_LIMIT: '900' };
+export const RAILWAY_DEFAULTS: Record<string, string> = { SUBREQUEST_LIMIT: '900', D1_QUERY_LIMIT: '900', SCAN_TIME_LIMIT_SEC: '180' };
 
 /** Trims every value (a pasted secret often carries a space or a newline), drops empty ones and adds RAILWAY_DEFAULTS. */
 export function cleanEnv(source: Record<string, string | undefined>): Record<string, string> {

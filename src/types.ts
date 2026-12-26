@@ -43,6 +43,7 @@ export interface Env {
   TZ_OFFSET_MIN?: string;
   SUBREQUEST_LIMIT?: string;
   D1_QUERY_LIMIT?: string;
+  SCAN_TIME_LIMIT_SEC?: string; // how long /scan may work (22 s on Workers; the Railway wrapper sets 180)
 }
 
 export interface TokenMarket {

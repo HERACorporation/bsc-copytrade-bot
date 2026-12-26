@@ -282,7 +282,9 @@ export function payloadOf(message: unknown): unknown {
   return jsonFromText(text);
 }
 
-export async function callTool(budget: Budget, name: string, args: Record<string, unknown>): Promise<unknown> {
+export type CallOptions = { timeoutMs?: number; retries?: number; cooldown?: boolean };
+
+export async function callTool(budget: Budget, name: string, args: Record<string, unknown>, options: CallOptions = {}): Promise<unknown> {
   const body = await fetchJson<string>(budget, DEXTRADING_MCP, {
     method: 'POST',
     headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream' },
@@ -290,6 +292,7 @@ export async function callTool(budget: Budget, name: string, args: Record<string
     timeoutMs: 20_000,
     cooldown: true,
     as: 'text',
+    ...options,
   });
   return payloadOf(parseRpcBody(body));
 }
@@ -314,8 +317,8 @@ export async function copyTraders(budget: Budget, period: DexPeriod, limit: numb
 }
 
 /** One wallet's report card; null when the answer has no readable card. */
-export async function traderReport(budget: Budget, wallet: string, now: number): Promise<DexTrader | null> {
-  return parseReport(await callTool(budget, 'trader_report_card', { wallet, chain: 'bsc' }), now);
+export async function traderReport(budget: Budget, wallet: string, now: number, options: CallOptions = {}): Promise<DexTrader | null> {
+  return parseReport(await callTool(budget, 'trader_report_card', { wallet, chain: 'bsc' }, options), now);
 }
 
 /** Coins that proven BNB Chain wallets are buying now. */
