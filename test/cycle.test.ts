@@ -38,7 +38,7 @@ test('full 10-minute cycle: pumped token -> security -> trader wallets -> histor
   // notifications: one packed Telegram message with the new wallet and the stage-1 token
   assert.equal(w.sent.length, 1, 'everything is packed into one message');
   assert.equal(w.sent[0]!.chat, '42');
-  assert.equal(w.sent[0]!.parse_mode, 'HTML');
+  assert.equal(w.sent[0]!.parse_mode, 'rich'); // it names a wallet, so it carries a copy button
   assert.match(w.telegramText, /کیف پول جدید به واچ‌لیست اضافه شد/);
   assert.match(w.telegramText, /MEME/);
   assert.match(w.telegramText, /Win rate: <b>80%<\/b>/);

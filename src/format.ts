@@ -29,6 +29,16 @@ export function short(address: string): string {
   return address.length > 12 ? `${address.slice(0, 6)}…${address.slice(-4)}` : address;
 }
 
+/** A wallet written short; a tap on it copies the full address. (A rich-message button: see telegram/api.ts.) */
+export function copyWallet(address: string): string {
+  return `<tg-button type="copy_text" text="${address}">${short(address)}</tg-button>`;
+}
+
+/** The same, followed by a link to the wallet on BscScan. */
+export function walletLink(address: string): string {
+  return `${copyWallet(address)} <a href="${links.wallet(address)}">↗</a>`;
+}
+
 export function esc(text: string): string {
   return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }

@@ -5,7 +5,7 @@ import { jalaliStamp, latinDigits, parseScanArgs } from '../core/dates.ts';
 import { hintOf } from '../core/rules.ts';
 import type { Ctx } from '../core/ctx.ts';
 import { tokenLink } from '../core/messages.ts';
-import { dur, esc, short, usd } from '../format.ts';
+import { copyWallet, dur, esc, usd } from '../format.ts';
 import { lc } from '../util.ts';
 import { packMessages, sendMessage, telegramConfigured } from './api.ts';
 
@@ -94,7 +94,7 @@ function validBlock(ctx: Ctx, r: ScanResult, i: number): string {
   ].filter(Boolean);
   const onToken = r.soldUsd > 0 ? `سود روی این توکن ${usd(r.pnlUsd)} (خرید ${usd(r.boughtUsd)} · فروش ${usd(r.soldUsd)})` : `خرید ${usd(r.boughtUsd)} · فروشی دیده نشد`;
   return [
-    `✅ <b>${i + 1}.</b> <code>${r.wallet}</code>`,
+    `✅ <b>${i + 1}.</b> ${copyWallet(r.wallet)}`,
     `   ${facts.join(' · ')}`,
     `   ${onToken}${r.firstBuyAt ? ` · اولین خرید ${jalaliStamp(r.firstBuyAt, ctx.cfg.tzOffsetMin)}` : ''}`,
     r.screen === 'unscreened' || r.hygiene === 'pending' ? `   ⏳ ${[r.screen === 'unscreened' ? 'آدرس در GoPlus بررسی نشد' : '', r.hygiene === 'pending' ? 'سلامت توکن‌هایش بعداً بررسی می‌شود' : ''].filter(Boolean).join(' · ')}` : '',
@@ -112,7 +112,7 @@ export function scanMessages(ctx: Ctx, report: ScanReport): string[] {
   } else blocks.push(report.candidates === 0 ? '❌ هیچ کیف پولی از فیلتر اولیه نگذشت.' : '❌ هیچ کیف پول معتبری پیدا نشد.');
   const lines = (title: string, list: ScanResult[]): void => {
     if (list.length === 0) return;
-    const shown = list.slice(0, 12).map((r) => `• <code>${short(r.wallet)}</code> ${reasonText(r.reasons[0] ?? '')}`);
+    const shown = list.slice(0, 12).map((r) => `• ${copyWallet(r.wallet)} ${reasonText(r.reasons[0] ?? '')}`);
     if (list.length > shown.length) shown.push(`… و ${list.length - shown.length} مورد دیگر`);
     blocks.push([`<b>${title} (${list.length})</b>`, ...shown].join('\n'));
   };
@@ -122,7 +122,7 @@ export function scanMessages(ctx: Ctx, report: ScanReport): string[] {
   if (unchecked > 0) blocks.push(`⏳ ${unchecked} کیف پول به‌خاطر سقف زمان/درخواست بررسی نشد؛ اسکن را دوباره بزنید یا سقف را بالا ببرید.`);
   if (report.more > 0) blocks.push(`➕ ${report.more} کاندید دیگر هم هست؛ برای بررسی بیشتر عدد بدهید، مثلاً <code>/scan ${report.token} ${MAX_SCAN_WALLETS}</code> (با همان تاریخ).`);
   const known = of('watched', 'muted', 'removed');
-  if (known.length > 0) blocks.push(`👀 از قبل ثبت شده: ${known.slice(0, 10).map((r) => `<code>${short(r.wallet)}</code> ${r.status === 'watched' ? '(واچ‌لیست)' : r.status === 'muted' ? '(بی‌صدا)' : '(حذف‌شده)'}`).join(' · ')}`);
+  if (known.length > 0) blocks.push(`👀 از قبل ثبت شده: ${known.slice(0, 10).map((r) => `${copyWallet(r.wallet)} ${r.status === 'watched' ? '(واچ‌لیست)' : r.status === 'muted' ? '(بی‌صدا)' : '(حذف‌شده)'}`).join(' · ')}`);
   if (valid.length > 0) blocks.push('افزودن به واچ‌لیست: <code>/scan_add all</code> یا <code>/scan_add 1 2</code>');
   return packMessages(blocks);
 }
@@ -151,7 +151,7 @@ export async function scanAddCommand(ctx: Ctx, args: string[]): Promise<string> 
   const picks = words.includes('all') || words.includes('همه') ? scan.wallets : scan.wallets.filter((w, i) => words.includes(String(i + 1)) || words.includes(w.wallet));
   if (picks.length === 0) return `شماره‌ی کیف پول را از گزارش اسکن ${esc(scan.symbol)} بدهید (1 تا ${scan.wallets.length}) یا <code>/scan_add all</code>`;
   const out = await addFromScan(ctx, scan, picks);
-  const list = (wallets: string[]): string => wallets.map((w) => `<code>${short(w)}</code>`).join(' · ');
+  const list = (wallets: string[]): string => wallets.map(copyWallet).join(' · ');
   return [
     out.added.length > 0 ? `✅ ${out.added.length} کیف پول از اسکن ${esc(scan.symbol)} به واچ‌لیست اضافه شد: ${list(out.added)}` : 'چیزی اضافه نشد.',
     out.known.length > 0 ? `از قبل ثبت شده بود: ${list(out.known)}` : '',

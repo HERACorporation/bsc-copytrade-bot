@@ -5,6 +5,7 @@ import { TRANSFER_TOPIC, WBNB } from '../src/chain/constants.ts';
 import type { Log, Rpc } from '../src/chain/rpc.ts';
 import { gregorianToJalali, jalaliStamp, jalaliToGregorian, parseScanArgs } from '../src/core/dates.ts';
 import { blocksAt } from '../src/core/tokenTrades.ts';
+import { short } from '../src/format.ts';
 import { handleUpdate } from '../src/telegram/commands.ts';
 import { addr, DAY, HOUR, PAIR, TOKEN } from './helpers/fixtures.ts';
 import { World } from './helpers/world.ts';
@@ -123,7 +124,7 @@ test('/scan with a range lists only the wallets that bought inside it, with thei
     const reply = await say(w, `/scan ${TOKEN} ${stamp(w, 10)} تا ${stamp(w, 8)}`);
     assert.match(reply, /خریداران بازه‌ی/, reply);
     assert.match(reply, /2 کیف پول خریدار/, reply);
-    assert.ok(reply.includes(`<code>${INSIDE}</code>`), reply);
+    assert.ok(reply.includes(`<tg-button type="copy_text" text="${INSIDE}">${short(INSIDE)}</tg-button>`), reply);
     assert.ok(!reply.includes(EARLY) && !reply.includes(HOLDER), reply);
     assert.match(reply, /سود روی این توکن \$2400/, reply);
     assert.match(reply, /بدون خرید و فروش کامل: 1/, reply);

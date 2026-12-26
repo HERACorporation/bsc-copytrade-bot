@@ -1,4 +1,4 @@
-import { dur, esc, links, pct, price, short, usd } from '../format.ts';
+import { dur, esc, links, pct, price, short, usd, walletLink } from '../format.ts';
 import type { DexTrader } from '../sources/dextrading.ts';
 import type { SecurityVerdict, TokenMarket, WalletMetrics } from '../types.ts';
 import { closedCoins } from './dexScore.ts';
@@ -25,7 +25,6 @@ const MODE_FA: Record<string, string> = { paper: 'شبیه‌سازی', live: '�
 
 export const modeFa = (mode: string): string => MODE_FA[mode] ?? mode;
 
-const walletLink = (address: string): string => `<a href="${links.wallet(address)}">${short(address)}</a>`;
 export const tokenLink = (symbol: string | null, address: string): string =>
   `<a href="${links.pair(address)}">${esc(symbol ?? short(address))}</a>`;
 

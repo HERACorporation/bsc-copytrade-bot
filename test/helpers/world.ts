@@ -163,6 +163,10 @@ export class World {
     net.on('api.telegram.org', (call) => {
       if (this.telegramStatus !== 200) return new Response('{}', { status: this.telegramStatus });
       if (call.url.endsWith('/sendMessage')) this.sent.push({ chat: call.body.chat_id, text: call.body.text, parse_mode: call.body.parse_mode });
+      if (call.url.endsWith('/sendRichMessage')) {
+        const text = String(call.body.rich_message.html).replace(/<\/p><p>/g, '\n\n').replace(/<br>/g, '\n').replace(/<\/?p>/g, '').replace(/&nbsp;/g, ' ');
+        this.sent.push({ chat: call.body.chat_id, text, parse_mode: 'rich' });
+      }
       if (call.url.endsWith('/deleteMessage')) {
         if (this.deleteFails) return new Response('{"ok":false}', { status: 400 });
         this.deleted.push(Number(call.body.message_id));

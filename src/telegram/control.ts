@@ -6,7 +6,7 @@ import { WALLET_ADDRESS, WALLET_KEY, keySource, sealKey, walletAddress, walletKe
 import type { Ctx } from '../core/ctx.ts';
 import { bnbPrice } from '../core/ledger.ts';
 import { one } from '../db.ts';
-import { links, short, usd } from '../format.ts';
+import { usd, walletLink } from '../format.ts';
 
 // Everything that touches real money: the bot's own wallet (/setkey), the trade mode (/live, /paper) and the amounts
 // (/set BUY_AMOUNT_USD ...). Except /paper, all of it is only accepted in a private chat with the owner.
@@ -26,7 +26,7 @@ const LIVE_WINDOW_MS = 2 * 60_000;
 export const PRIVATE_ONLY = '⛔️ این دستور فقط در چت خصوصی با ربات اجرا می‌شود.';
 
 export const modeText = (mode: string): string => (mode === 'live' ? '⚠️ واقعی (live)' : 'شبیه‌سازی (paper)');
-export const walletLink = (address: string): string => `<a href="${links.wallet(address)}">${short(address)}</a>`;
+export { walletLink };
 
 /** The two copy switches (safety and manual mode) as shown in /status, /filters and /live. */
 export function switchLines(ctx: Ctx): [string, string] {

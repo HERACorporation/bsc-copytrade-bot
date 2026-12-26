@@ -3,7 +3,8 @@ import { afterEach, beforeEach, test } from 'node:test';
 import { signerFactory } from '../src/chain/signer.ts';
 import { runMonitor } from '../src/core/jobs.ts';
 import { handleRequest, safeEqual } from '../src/index.ts';
-import { packMessages, stripTags, MAX_MESSAGE } from '../src/telegram/api.ts';
+import { packMessages, plainHtml, stripTags, MAX_MESSAGE } from '../src/telegram/api.ts';
+import { copyWallet, short, walletLink } from '../src/format.ts';
 import { COMMAND_MENU, handleUpdate, parseCommand } from '../src/telegram/commands.ts';
 import { CAKE } from '../src/chain/constants.ts';
 import { PAIR, TOKEN, WALLET, addr, dexTrader } from './helpers/fixtures.ts';
@@ -295,4 +296,31 @@ test('Telegram HTML rejected (400): the message is resent as plain text', async 
   assert.equal(w.sent.length, 1);
   assert.equal(w.sent[0]!.parse_mode, undefined);
   assert.doesNotMatch(w.sent[0]!.text, /<b>|<code>/);
+});
+
+test('a wallet is shown short with a button that copies the full address (rich message, line breaks written out)', async () => {
+  await handleUpdate(w.env, { message: { message_id: 1, chat: { id: 42, type: 'private' }, text: `/add ${WALLET}` } }, NOW);
+  assert.equal(w.net.callsTo('/sendMessage').length, 0);
+  const sent = w.net.callsTo('/sendRichMessage')[0]!.body;
+  assert.equal(String(sent.chat_id), '42');
+  assert.ok(sent.rich_message.html.includes(`<tg-button type="copy_text" text="${WALLET}">${short(WALLET)}</tg-button>`), sent.rich_message.html);
+  assert.ok(sent.rich_message.html.startsWith('<p>') && !sent.rich_message.html.includes('\n'), sent.rich_message.html);
+});
+
+test('rich message rejected (400): sent with sendMessage and the full address, which can still be copied', async () => {
+  w.net.on('/sendRichMessage', () => new Response('{"ok":false}', { status: 400 }));
+  await handleUpdate(w.env, { message: { message_id: 1, chat: { id: 42, type: 'private' }, text: `/add ${WALLET}` } }, NOW);
+  assert.equal(w.sent.length, 1);
+  assert.equal(w.sent[0]!.parse_mode, 'HTML');
+  assert.ok(w.sent[0]!.text.includes(`<code>${WALLET}</code>`), w.sent[0]!.text);
+  assert.doesNotMatch(w.sent[0]!.text, /tg-button/);
+});
+
+test('copy buttons are never cut in half by the size limit', () => {
+  const list = Array.from({ length: 60 }, (_, i) => `${i + 1}. ${walletLink(addr(i + 1))} — Win 80%`).join('\n');
+  const parts = packMessages([list]);
+  assert.ok(parts.length > 1);
+  assert.ok(parts.every((p) => plainHtml(p).length <= MAX_MESSAGE));
+  assert.equal(parts.join('\n'), list, 'nothing is lost or cut');
+  assert.equal(packMessages([copyWallet(WALLET)])[0], copyWallet(WALLET));
 });

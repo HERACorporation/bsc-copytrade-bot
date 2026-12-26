@@ -18,14 +18,51 @@ export function stripTags(html: string): string {
     .replace(/&amp;/g, '&');
 }
 
-/** Packs messages into as few Telegram messages as possible without ever splitting one in the middle. */
+// A message can show one text and copy another only with a copy button, and a button inside the text needs a "rich message".
+const COPY_BUTTON = /<tg-button type="copy_text" text="([^"]*)">[^<]*<\/tg-button>/g;
+
+/** The message without buttons, for sendMessage: the full address in <code>, which a tap copies too. */
+export function plainHtml(html: string): string {
+  return html.replace(COPY_BUTTON, '<code>$1</code>');
+}
+
+/** Rich messages are parsed like a web page: a bare newline is only a space there, so paragraphs and line breaks are written out. */
+export function richHtml(text: string): string {
+  return text
+    .split(/\n{2,}/)
+    .filter((part) => part.trim() !== '')
+    .map((part) => `<p>${part.replace(/^ +/gm, (spaces) => '&nbsp;'.repeat(spaces.length)).replace(/\n/g, '<br>')}</p>`)
+    .join('');
+}
+
+/** A button is counted as the <code> address it falls back to, so its markup does not eat into the limit. */
+const size = (html: string): number => plainHtml(html).length;
+
+/** An item too long for one message is cut between lines; a single line that is too long is truncated. */
+function fit(item: string, max: number): string[] {
+  if (size(item) <= max) return [item];
+  const out: string[] = [];
+  let current: string | null = null;
+  for (const raw of item.split('\n')) {
+    const line = size(raw) > max ? `${raw.slice(0, max - 1)}…` : raw;
+    if (current === null) current = line;
+    else if (size(`${current}\n${line}`) <= max) current += `\n${line}`;
+    else {
+      out.push(current);
+      current = line;
+    }
+  }
+  if (current !== null) out.push(current);
+  return out;
+}
+
+/** Packs messages into as few Telegram messages as possible; an item is only split when it cannot fit into one. */
 export function packMessages(items: string[], max = MAX_MESSAGE, separator = '\n\n'): string[] {
   const out: string[] = [];
   let current = '';
-  for (const raw of items) {
-    const item = raw.length > max ? `${raw.slice(0, max - 1)}…` : raw;
+  for (const item of items.flatMap((raw) => fit(raw, max))) {
     if (current === '') current = item;
-    else if (current.length + separator.length + item.length <= max) current += separator + item;
+    else if (size(current + separator + item) <= max) current += separator + item;
     else {
       out.push(current);
       current = item;
@@ -46,18 +83,29 @@ async function post(env: Env, budget: Budget, method: string, payload: Record<st
   });
 }
 
-/** Sends one HTML message. If Telegram rejects the markup the text is sent again as plain text. */
+/**
+ * Sends one HTML message, as a rich message when it has copy buttons. If Telegram rejects that, the same text goes
+ * out with full addresses; if it rejects the markup at all, as plain text.
+ */
 export async function sendMessage(env: Env, budget: Budget, text: string, chatId?: string): Promise<void> {
   const chat = chatId ?? env.TELEGRAM_CHAT_ID;
   if (!chat) throw new Error('TELEGRAM_CHAT_ID is not set');
-  try {
-    await post(env, budget, 'sendMessage', { chat_id: chat, text, parse_mode: 'HTML', disable_web_page_preview: true });
-  } catch (error) {
-    if (error instanceof HttpError && error.status === 400) {
-      await post(env, budget, 'sendMessage', { chat_id: chat, text: stripTags(text), disable_web_page_preview: true }, 0);
+  const rejected = (error: unknown): boolean => error instanceof HttpError && error.status === 400;
+  const html = plainHtml(text);
+  if (html !== text) {
+    try {
+      await post(env, budget, 'sendRichMessage', { chat_id: chat, rich_message: { html: richHtml(text) } });
       return;
+    } catch (error) {
+      if (!rejected(error)) throw error;
+      console.log('sendRichMessage was rejected: sending with full addresses instead');
     }
-    throw error;
+  }
+  try {
+    await post(env, budget, 'sendMessage', { chat_id: chat, text: html, parse_mode: 'HTML', disable_web_page_preview: true });
+  } catch (error) {
+    if (!rejected(error)) throw error;
+    await post(env, budget, 'sendMessage', { chat_id: chat, text: stripTags(html), disable_web_page_preview: true }, 0);
   }
 }
 
