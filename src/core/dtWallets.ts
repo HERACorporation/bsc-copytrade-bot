@@ -5,7 +5,7 @@ import { copyTraders, traderReport, type DexPeriod, type DexStyle, type DexTrade
 import { screenAddress } from '../sources/goplusAddress.ts';
 import type { D1Stmt } from '../types.ts';
 import { DAY_MS, errMsg } from '../util.ts';
-import { note, type Ctx } from './ctx.ts';
+import { note, type Ctx, backedRpc } from './ctx.ts';
 import { closedCoins, hasMetrics, judgeCard } from './dexScore.ts';
 import { msgDexWalletAdded, msgWalletDropped, type HygieneNote } from './messages.ts';
 import { HYG_BAD_TTL_MS, hygieneStmt, ledgerVerdict, pendingStmt } from './walletHygiene.ts';
@@ -216,7 +216,7 @@ export async function syncDexWallets(ctx: Ctx): Promise<DexSyncResult> {
       for (const row of rows) if (row.status === 'watching' && row.source === 'dextrading') toVet.add(row.address);
       if (toVet.size > 0) {
         try {
-          facts = await readWalletFacts(ctx.rpc, [...toVet]);
+          facts = await readWalletFacts(backedRpc(ctx.env, ctx.budget)!, [...toVet]);
         } catch (error) {
           if (error instanceof BudgetExceeded) throw error;
           note(ctx, `wallet check (RPC): ${errMsg(error)}`);

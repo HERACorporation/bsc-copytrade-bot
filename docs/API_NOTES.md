@@ -165,3 +165,15 @@ The 10 ms CPU limit on Free is the real risk: JSON parsing of API responses can 
 4. The 10 ms CPU limit of Workers Free: could not be measured locally. Use Workers Paid for the full cycle.
 5. Live trading on mainnet (PancakeSwap V2 / WBNB pairs only). Paper mode is the default; test live with a very small `BUY_AMOUNT_BNB` first.
 6. Wallets whose swaps are executed by a relayer / router contract (the wallet is not the transaction sender) may be missed by the monitor.
+
+## SQD Portal (log archive of /scan with dates)
+
+- `POST https://portal.sqd.dev/datasets/binance-mainnet/stream`, body `{type:"evm", fromBlock, toBlock, fields, logs:[{address, topic0, topic1, topic2, transactionLogs}]}`.
+- The answer is one JSON line per block; blocks with a match plus the first and last block covered. It may end early: ask again from the last block + 1. `204` = above the newest block it has.
+- Public endpoint: no key, shared, 20 requests per 10 s; `429` / `529` carry `Retry-After`. Keys (other portals) go in `x-api-key`. Request body limit 256 KiB.
+- Checked against docs.sqd.dev in December 2026, **not** against the live service (the build environment has no network). `/selftest` probes it.
+
+## Public backup RPC nodes
+
+- `https://bsc-dataseed.bnbchain.org` (10,000 requests per 5 minutes, `eth_getLogs` disabled) and `https://bsc-rpc.publicnode.com`.
+- Used only for balance, nonce, code and block reads the configured node did not answer. Not probed live from the build environment.

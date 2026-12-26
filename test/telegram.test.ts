@@ -8,6 +8,7 @@ import { copyWallet, short, walletLink } from '../src/format.ts';
 import { COMMAND_MENU, handleUpdate, parseCommand } from '../src/telegram/commands.ts';
 import { CAKE } from '../src/chain/constants.ts';
 import { PAIR, TOKEN, WALLET, addr, dexTrader } from './helpers/fixtures.ts';
+import { jsonRpc } from './helpers/net.ts';
 import { BNB, receipt, rpcTx, transferLog, txHash } from './helpers/chain.ts';
 import { SECRET, World, watchWallet } from './helpers/world.ts';
 
@@ -186,8 +187,10 @@ test('/selftest checks every service and reports each one', async () => {
   w.pairs.set(CAKE, { token: CAKE, priceUsd: 2.5, priceNative: 0.004, liquidity: 9_000_000 });
   w.dexTraders = [dexTrader(WALLET)];
   w.dexCoins = [{ coin: 'MEME', address: TOKEN, signal: 'strong' }];
+  w.net.on('portal.sqd.dev', (call) => new Response(`${JSON.stringify({ header: { number: call.body.toBlock } })}\n`));
+  for (const host of ['bsc-dataseed.bnbchain.org', 'bsc-rpc.publicnode.com']) w.net.on(host, jsonRpc({ eth_blockNumber: () => '0x3e8' }));
   const text = await say('/selftest');
-  for (const name of ['DexTrading — تریدرهای برتر', 'DexTrading — کوین‌های سمارت‌مانی', 'GeckoTerminal', 'DexScreener', 'DexPaprika', 'GoPlus', 'Mobula', 'RPC بلاک‌چین', 'getLogs', 'PRIVATE_KEY']) assert.match(text, new RegExp(name));
+  for (const name of ['DexTrading — تریدرهای برتر', 'DexTrading — کوین‌های سمارت‌مانی', 'GeckoTerminal', 'DexScreener', 'DexPaprika', 'GoPlus', 'Mobula', 'RPC بلاک‌چین', 'getLogs', 'نود پشتیبان', 'SQD Portal', 'PRIVATE_KEY']) assert.match(text, new RegExp(name));
   assert.doesNotMatch(text, /❌/);
   assert.match(text, /CAKE \$2\.5000/);
   assert.match(text, /1 تریدر، 1 کارنامه‌ی خوانا/);

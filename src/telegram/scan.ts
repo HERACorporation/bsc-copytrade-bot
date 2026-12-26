@@ -45,18 +45,25 @@ function windowLines(ctx: Ctx, report: ScanReport): string[] {
   const at = (ts: number): string => jalaliStamp(ts, ctx.cfg.tzOffsetMin);
   const lines = [`🗓 خریداران بازه‌ی: <b>${w.from === null ? 'شروع توکن' : at(w.from)}</b> تا <b>${w.to === null ? 'الان' : at(w.to)}</b>`];
   if (w.beforeLaunch) return [...lines, '⚠️ در این زمان توکن هنوز استخر معاملاتی نداشته است.'];
+  const code = (text: string): string => `<code>${esc(text.slice(0, 100))}</code>`;
+  const error = report.data.chain?.error;
+  const failures = [w.archiveError ? `بایگانی تاریخچه: ${code(w.archiveError)}` : '', error ? `نود RPC: ${code(error)}` : ''].filter(Boolean).join(' · ');
   if (!w.complete) {
-    const error = report.data.chain?.error;
-    const why = w.capped ? 'معاملات این بازه بیش از حد زیاد است' : error ? `نود RPC: <code>${esc(error.slice(0, 100))}</code>` : 'سقف درخواست/زمان این اجرا تمام شد';
+    const why = w.capped ? 'معاملات این بازه بیش از حد زیاد است' : failures || 'سقف درخواست/زمان این اجرا تمام شد';
     lines.push(
       w.readFrom === null
         ? `⚠️ معاملات این بازه از زنجیره خوانده نشد (${ctx.rpc ? why : 'BSC_RPC_URL تنظیم نشده'}).`
-        : `⚠️ بازه کامل خوانده نشد: فقط از ${at(w.readFrom)} به بعد (${why}).`,
-      'راه حل: بازه‌ی کوتاه‌تر، RPC آرشیو در BSC_RPC_URL، یا سقف بالاتر (SUBREQUEST_LIMIT و SCAN_TIME_LIMIT_SEC).',
+        : w.readTo !== undefined
+          ? `⚠️ بازه کامل خوانده نشد: فقط از ${at(w.readFrom)} تا ${at(w.readTo)} (${why}).`
+          : `⚠️ بازه کامل خوانده نشد: فقط از ${at(w.readFrom)} به بعد (${why}).`,
+      'راه حل: چند دقیقه‌ی بعد دوباره اسکن کنید یا بازه را کوتاه‌تر کنید؛ وضعیت منبع‌ها با /selftest.',
     );
+  } else if (w.sellsComplete) {
+    lines.push('✅ کل بازه خوانده شد و فروش‌های بعد از آن تا الان حساب شده است.');
+    if (w.otherPools) lines.push(`ℹ️ ${w.otherPools} استخر دیگر این توکن از زنجیره خواندنی نیست؛ از آن‌ها فقط معاملات ۲۴ ساعت اخیر دیده می‌شود.`);
   }
-  if (!w.sellsComplete && w.sellsTo !== null) {
-    lines.push(`ℹ️ معاملات بعد از بازه فقط تا ${at(w.sellsTo)} خوانده شد (به‌علاوه‌ی آخرین معاملات ۲۴ ساعت)؛ خریدارانی که فروششان دیده نشد هم بررسی شدند و سودشان روی این توکن نامعلوم است.`);
+  if (!w.sellsComplete && w.sellsTo !== null && w.readTo === undefined) {
+    lines.push(`ℹ️ معاملات بعد از بازه فقط تا ${at(w.sellsTo)} خوانده شد (به‌علاوه‌ی آخرین معاملات ۲۴ ساعت)؛ خریدارانی که فروششان دیده نشد هم بررسی شدند و سودشان روی این توکن نامعلوم است.${w.complete && failures ? ` (${failures})` : ''}`);
   }
   return lines;
 }

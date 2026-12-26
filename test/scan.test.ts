@@ -8,6 +8,7 @@ import { blocksAt } from '../src/core/tokenTrades.ts';
 import { short } from '../src/format.ts';
 import { handleUpdate } from '../src/telegram/commands.ts';
 import { addr, DAY, HOUR, PAIR, TOKEN } from './helpers/fixtures.ts';
+import { jsonRpc } from './helpers/net.ts';
 import { World } from './helpers/world.ts';
 
 const TEHRAN = 210;
@@ -96,6 +97,7 @@ function chainWorld(): World {
   sell(EARLY, 2, 4);
   sell(INSIDE, 2, 5);
   w.head = HEAD;
+  w.logs = logs; // read by the fake log archive
   w.traders = []; // Mobula knows no traders: they are read from the chain
   w.handlers.eth_getBlockByNumber = ([n]) => ({ timestamp: '0x' + Math.floor((w.now - (HEAD - Number(n)) * BLOCK) / 1000).toString(16) });
   w.handlers.eth_getLogs = ([filter]) => {
@@ -157,6 +159,141 @@ test('/scan with a window on a small request budget still judges buyers whose se
     // both buyers of the window were looked at (wallets that are not valid are written short)
     assert.match(reply, /2 کیف پول خریدار/, reply);
     assert.ok(reply.includes('00e2') && reply.includes('00e3') && !reply.includes('00e1'), reply);
+  } finally {
+    w.restore();
+  }
+});
+
+// ------------------------------------------------------------------ the log archive and the backup nodes
+
+/** A fake SQD Portal over the world's logs: its filters, newline JSON, `span` blocks per answer, nothing above `head`. */
+function portal(w: World, o: { span?: number; head?: number } = {}) {
+  return (call: { body: any }): Response => {
+    const { fromBlock, toBlock, logs: filters } = call.body;
+    const head = o.head ?? w.head;
+    if (fromBlock > head) return new Response(null, { status: 204 });
+    const last = Math.min(toBlock, head, fromBlock + (o.span ?? 1e9) - 1);
+    const inRange = w.logs.filter((l) => Number(l.blockNumber) >= fromBlock && Number(l.blockNumber) <= last);
+    const picked = new Set<Log>();
+    for (const f of filters) {
+      for (const log of inRange) {
+        if (!f.address.includes(log.address) || ![f.topic0, f.topic1, f.topic2].every((t, i) => !t || t.includes(log.topics[i]))) continue;
+        for (const x of f.transactionLogs ? inRange.filter((y) => y.transactionHash === log.transactionHash) : [log]) picked.add(x);
+      }
+    }
+    // like the real one: blocks with a match, plus the first and the last block it covered
+    const numbers = [...new Set([fromBlock, ...[...picked].map((l) => Number(l.blockNumber)), last])].sort((a, b) => a - b);
+    const lines = numbers.map((n) =>
+      JSON.stringify({ header: { number: n }, logs: [...picked].filter((l) => Number(l.blockNumber) === n).map((l) => ({ ...l, logIndex: Number(l.logIndex) })) }),
+    );
+    return new Response(lines.join('\n') + '\n', { status: 200 });
+  };
+}
+
+const noLogs = (): never => {
+  throw new Error('limit exceeded');
+};
+const windowScan = (w: World): Promise<string> => say(w, `/scan ${TOKEN} ${stamp(w, 10)} تا ${stamp(w, 8)}`);
+
+function assertWholeWindow(reply: string): void {
+  assert.match(reply, /2 کیف پول خریدار/, reply);
+  assert.match(reply, /✅ کل بازه خوانده شد/, reply);
+  assert.match(reply, /سود روی این توکن \$2400/, reply);
+  assert.match(reply, /بدون خرید و فروش کامل: 1/, reply);
+  assert.doesNotMatch(reply, /⚠️|فقط تا/, reply);
+}
+
+test('/scan with a range reads it from the log archive, even when the node gives no logs', async () => {
+  const w = chainWorld();
+  w.handlers.eth_getLogs = noLogs;
+  w.net.on('portal.sqd.dev', portal(w));
+  try {
+    assertWholeWindow(await windowScan(w));
+    const queries = w.net.callsTo('portal.sqd.dev');
+    assert.equal(queries.length, 2, 'the window, then what followed it');
+    // the later trades are asked for the buyers of the window only, with their whole transactions
+    assert.deepEqual([...queries[1]!.body.logs[0].topic1].sort(), [addressToTopic(INSIDE), addressToTopic(HOLDER)].sort());
+    assert.equal(queries[1]!.body.logs[0].transactionLogs, true);
+    assert.equal(queries[0]!.headers['x-api-key'], undefined);
+  } finally {
+    w.restore();
+  }
+});
+
+test('the log archive: answers in pieces are continued, a 429 is waited out, a key is sent in x-api-key', async () => {
+  const w = chainWorld();
+  w.handlers.eth_getLogs = noLogs;
+  w.env.LOGS_PORTAL_URL = 'https://portal.mine.test/datasets/binance-mainnet/';
+  w.env.LOGS_PORTAL_KEY = 'k1';
+  let asked = 0;
+  const answer = portal(w, { span: 30_000 });
+  w.net.on('portal.mine.test', (call) => (++asked === 1 ? new Response('{}', { status: 429, headers: { 'retry-after': '2' } }) : answer(call)));
+  try {
+    assertWholeWindow(await windowScan(w));
+    assert.ok(asked > 3, `${asked} requests`);
+    assert.equal(w.net.callsTo('portal.mine.test')[0]!.headers['x-api-key'], 'k1');
+  } finally {
+    w.restore();
+  }
+});
+
+test('a log archive that stops inside the range is finished by the node', async () => {
+  const w = chainWorld();
+  w.net.on('portal.sqd.dev', portal(w, { head: HEAD - Math.round((8.5 * HOUR) / BLOCK) }));
+  try {
+    assertWholeWindow(await windowScan(w));
+  } finally {
+    w.restore();
+  }
+});
+
+test('when neither the archive nor the node can finish the range, the report says up to where and why', async () => {
+  const w = chainWorld();
+  w.handlers.eth_getLogs = noLogs;
+  w.net.on('portal.sqd.dev', portal(w, { head: HEAD - Math.round((8.5 * HOUR) / BLOCK) }));
+  try {
+    const reply = await windowScan(w);
+    assert.match(reply, /بازه کامل خوانده نشد: فقط از .* تا .*بایگانی تاریخچه.*نود RPC/, reply);
+  } finally {
+    w.restore();
+  }
+});
+
+test('LOGS_PORTAL_URL = off: only the node is used', async () => {
+  const w = chainWorld();
+  w.env.LOGS_PORTAL_URL = 'off';
+  try {
+    assertWholeWindow(await windowScan(w));
+    assert.equal(w.net.count('portal.sqd.dev'), 0);
+  } finally {
+    w.restore();
+  }
+});
+
+test('wallets the node does not answer for are checked at a backup node', async () => {
+  const w = chainWorld();
+  w.handlers.eth_getCode = noLogs; // the configured node refuses part of the batch
+  w.net.on('bsc-dataseed.bnbchain.org', jsonRpc({ eth_getCode: () => '0x', eth_getTransactionCount: () => '0x5', eth_getBalance: () => '0xde0b6b3a7640000' }));
+  try {
+    const reply = await windowScan(w);
+    assert.doesNotMatch(reply, /could not check the address/, reply);
+    assert.match(reply, /800 transactions|MIN_WALLET_TXS|✅/, reply);
+    // only the missing answers were asked there
+    const asked = w.net.callsTo('bsc-dataseed').map((c) => c.body.map((x: any) => x.method as string)).filter((m) => m.includes('eth_getCode'));
+    assert.ok(asked.length > 0);
+    assert.ok(asked.flat().every((m) => m === 'eth_getCode'), String(asked));
+  } finally {
+    w.restore();
+  }
+});
+
+test('BSC_RPC_BACKUP_URL = off: no other node is asked, the wallet stays unconfirmed', async () => {
+  const w = chainWorld();
+  w.env.BSC_RPC_BACKUP_URL = 'off';
+  w.handlers.eth_getCode = noLogs;
+  try {
+    assert.match(await windowScan(w), /could not check the address/);
+    assert.equal(w.net.count('bsc-dataseed'), 0);
   } finally {
     w.restore();
   }

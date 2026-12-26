@@ -181,3 +181,62 @@ export class Rpc {
     return this.call<string>('eth_sendRawTransaction', [raw]);
   }
 }
+
+/** Free public nodes without a key. They answer balances, nonces, code and blocks, but refuse eth_getLogs. */
+export const BACKUP_RPC_URLS = 'https://bsc-dataseed.bnbchain.org,https://bsc-rpc.publicnode.com';
+
+/**
+ * For reads any node can answer: what the configured node does not answer (rate limit, refused batch, outage) is asked at
+ * the backup nodes, one after the other. Not used for logs or for sending transactions.
+ */
+export class BackedRpc extends Rpc {
+  readonly backups: Rpc[];
+
+  /** backupUrls: comma separated; empty = the public nodes above; "off" = no backup */
+  constructor(urls: string, budget: Budget, backupUrls?: string) {
+    super(urls, budget);
+    const set = backupUrls?.trim();
+    this.backups = (set === 'off' ? '' : set || BACKUP_RPC_URLS).split(',').map((u) => u.trim()).filter(Boolean).map((u) => new Rpc(u, budget));
+  }
+
+  override async call<T = any>(method: string, params: unknown[] = []): Promise<T> {
+    try {
+      return await super.call<T>(method, params);
+    } catch (error) {
+      // a revert is an answer
+      if ((error as Error).name === 'BudgetExceeded' || (error instanceof RpcError && /revert/i.test(error.message))) throw error;
+      for (const node of this.backups) {
+        try {
+          return await node.call<T>(method, params);
+        } catch (failed) {
+          if ((failed as Error).name === 'BudgetExceeded') break;
+        }
+      }
+      throw error; // the problem of the configured node is the one to report
+    }
+  }
+
+  override async batch<T = any>(calls: { method: string; params: unknown[] }[]): Promise<(T | null)[]> {
+    let out: (T | null)[] = new Array(calls.length).fill(null);
+    let problem: unknown;
+    try {
+      out = await super.batch<T>(calls);
+    } catch (error) {
+      if ((error as Error).name === 'BudgetExceeded') throw error;
+      problem = error;
+    }
+    for (const node of this.backups) {
+      const missing = out.flatMap((value, i) => (value === null ? [i] : []));
+      if (missing.length === 0) break;
+      try {
+        const answers = await node.batch<T>(missing.map((i) => calls[i]!));
+        missing.forEach((i, k) => (out[i] = answers[k] ?? null));
+      } catch (error) {
+        // what is there already is kept
+        if ((error as Error).name === 'BudgetExceeded') break;
+      }
+    }
+    if (problem && out.every((value) => value === null)) throw problem;
+    return out;
+  }
+}

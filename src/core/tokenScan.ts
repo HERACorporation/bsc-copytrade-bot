@@ -8,19 +8,20 @@ import { paprikaMarket } from '../sources/dexpaprika.ts';
 import { parsePairs } from '../sources/dexscreener.ts';
 import { traderReport, type DexTrader } from '../sources/dextrading.ts';
 import { poolTrades } from '../sources/geckoterminal.ts';
+import { portalFrom } from '../sources/portal.ts';
 import { screenAddress } from '../sources/goplusAddress.ts';
 import { CreditsExhausted, type Mobula, type Trader } from '../sources/mobula.ts';
 import { checkSecurity, type SecurityResult } from '../sources/security.ts';
 import type { D1Stmt, TokenMarket } from '../types.ts';
 import { chunk, errMsg, isAddress, lc, num } from '../util.ts';
-import { note, type Ctx } from './ctx.ts';
+import { backedRpc, note, type Ctx } from './ctx.ts';
 import type { ScanWindow } from './dates.ts';
 import { closedCoins, hasMetrics, judgeCard } from './dexScore.ts';
 import { SCREEN_TTL_MS, screenKey } from './dtWallets.ts';
 import { bnbPrice, learnBnbUsd } from './ledger.ts';
 import { checkMarket } from './tokenFilter.ts';
 import { cacheSecurityStmt, poolSet } from './tokens.ts';
-import { blocksAt, readPoolHistory, timeline, traderOf, tradesFromLogs, walletsOnToken, type BlockTime, type TokenTrade } from './tokenTrades.ts';
+import { blocksAt, readForward, readPoolHistory, timeline, traderOf, tradesFromLogs, walletsOnToken, type BlockTime, type TokenTrade } from './tokenTrades.ts';
 import { hygieneStmt, ledgerBuyStmt, ledgerVerdict, pendingStmt, vetTradeHistory, type HygieneStats } from './walletHygiene.ts';
 import { computeWalletMetrics } from './walletMetrics.ts';
 import { judgeWalletFacts, readWalletFacts, type WalletFacts } from './walletOnchain.ts';
@@ -46,6 +47,7 @@ const MAX_LOG_POOLS = 6;
 const MAX_LOG_REQUESTS = 600; // only a large budget (Railway, paid Workers) gets this far
 const MAX_LOGS_LARGE = 200_000; // transfers of a busy token that a server can process (the default suits a Worker)
 const MAX_CANDIDATE_POOL = 90; // candidates that get the address check (D1 allows 100 parameters)
+const HEAD_SLACK_BLOCKS = 400; // about 3 minutes: the log archive trails the newest block a little
 
 export interface PoolRef {
   id: string; // pool address, or the 32-byte id of a V4 / Infinity pool
@@ -107,7 +109,10 @@ export interface WindowData {
   to: number | null;
   readFrom: number | null; // ms: the window was read back to this moment (null = nothing was read)
   complete: boolean; // the whole window was read
+  readTo?: number; // ms: read from the start of the window, but only up to this moment
   capped?: boolean; // ... not, because it has too many trades
+  archiveError?: string; // why the log archive did not give everything
+  otherPools?: number; // pools that cannot be read from the chain (V4 / Infinity ids, other quote coins)
   sellsTo: number | null; // ms: the trades after the window were read up to here
   sellsComplete: boolean; // ... up to now
   beforeLaunch: boolean; // the window ends before the token had a pool
@@ -233,7 +238,9 @@ async function freeTraders(ctx: Ctx, o: FreeScan): Promise<{ traders: Trader[]; 
   const pools = found.pools.filter((p) => isAddress(p.id) && QUOTE_TOKENS.has(p.quote)).slice(0, MAX_LOG_POOLS);
   if (ctx.rpc && pools.length > 0 && !info?.beforeLaunch) {
     try {
-      const facts = await chainFacts(ctx.rpc, token);
+      // block numbers and times are simple reads: public nodes help when the configured one does not answer
+      const reader = backedRpc(ctx.env, ctx.budget)!;
+      const facts = await chainFacts(reader, token);
       supply = facts.supply;
       const head = { block: facts.head, time: ctx.now };
       // about the block of the first pool, with a margin for the estimate
@@ -244,7 +251,7 @@ async function freeTraders(ctx: Ctx, o: FreeScan): Promise<{ traders: Trader[]; 
       if (window) {
         // the launch, the start and the end of the window, all looked up together
         const asked = [Number.isFinite(born) ? born - 60_000 : null, window.from, window.to];
-        const at = await blocksAt(ctx.rpc, asked.filter((t): t is number => t !== null), head, facts.blockMs);
+        const at = await blocksAt(reader, asked.filter((t): t is number => t !== null), head, facts.blockMs);
         anchors.push(...at);
         const rest = [...at];
         const [launch, start, end] = asked.map((t) => (t === null ? null : rest.shift()!));
@@ -261,27 +268,52 @@ async function freeTraders(ctx: Ctx, o: FreeScan): Promise<{ traders: Trader[]; 
       // a window the user asked for gets at least half of what is left, even if fewer wallets can be judged then
       const maxRequests = Math.max(0, Math.min(MAX_LOG_REQUESTS, window ? Math.max(spare, Math.floor(ctx.budget.remaining / 2)) : spare));
       const read = { token, pools: pools.map((p) => p.id), deadline: o.logDeadline, maxLogs: ctx.budget.limit > 100 ? MAX_LOGS_LARGE : undefined };
-      const main = await readPoolHistory(ctx.rpc, { ...read, head: to, floor: from, maxRequests });
+      // A date range is read from the free log archive (one request covers what takes the node hundreds), oldest first;
+      // the node finishes what the archive did not give, and does it all when the archive is not there.
+      let portal = window ? portalFrom(ctx.env) : null;
+      let main = portal ? await readForward(ctx.rpc, ctx.budget, portal, { ...read, head: to, floor: from, maxRequests }) : null;
+      let archiveError = main?.archiveError;
+      let used = 0; // requests of this scan that went into reading the history
+      if (!main || main.toBlock < from) {
+        used = main?.requests ?? 0;
+        portal = null; // not there now: not asked again in this scan
+        main = await readPoolHistory(ctx.rpc, { ...read, head: to, floor: from, maxRequests: maxRequests - used });
+      } else if (to === facts.head && main.toBlock >= facts.head - HEAD_SLACK_BLOCKS) main.complete = true;
+      used += main.requests;
       let { tokenLogs, quoteLogs, error } = main;
-      let sellsTo = to;
-      if (window && to < facts.head && main.fromBlock <= to && main.requests < maxRequests) {
-        const after = await readPoolHistory(ctx.rpc, { ...read, head: facts.head, floor: to + 1, forward: true, maxRequests: maxRequests - main.requests, range: main.range });
-        tokenLogs = tokenLogs.concat(after.tokenLogs);
-        quoteLogs = quoteLogs.concat(after.quoteLogs);
-        sellsTo = Math.max(to, after.toBlock);
-        error ??= after.error;
+      const known = { token, pools: new Set(pools.map((p) => p.id)), decimals: facts.decimals, bnbUsd, timeOf };
+      let sellsTo = main.toBlock;
+      if (window && to < facts.head && main.toBlock >= main.fromBlock && used < maxRequests) {
+        // only the later trades of those who bought in the window matter
+        const buyers = [...new Set(tradesFromLogs(tokenLogs, quoteLogs, known).filter((t) => t.side === 'buy').map((t) => t.wallet))];
+        const rest = { ...read, head: facts.head, floor: to + 1, maxRequests: maxRequests - used, range: main.range };
+        let after = portal && buyers.length > 0 ? await readForward(ctx.rpc, ctx.budget, portal, { ...rest, wallets: buyers }) : null;
+        archiveError ??= after?.archiveError;
+        if (buyers.length === 0 && main.complete) sellsTo = facts.head;
+        else {
+          if (!after || after.toBlock <= to) after = await readPoolHistory(ctx.rpc, { ...rest, forward: true });
+          tokenLogs = tokenLogs.concat(after.tokenLogs);
+          quoteLogs = quoteLogs.concat(after.quoteLogs);
+          sellsTo = Math.max(to, after.toBlock);
+          error ??= after.error;
+        }
       }
-      trades = tradesFromLogs(tokenLogs, quoteLogs, { token, pools: new Set(pools.map((p) => p.id)), decimals: facts.decimals, bnbUsd, timeOf });
+      if (archiveError) note(ctx, `scan log archive: ${archiveError}`);
+      trades = tradesFromLogs(tokenLogs, quoteLogs, known);
       // snipers can only be told apart when the history starts at the launch
       if (main.complete && from <= floor) launchBlock = trades.reduce<number | null>((min, t) => (min === null || t.block < min ? t.block : min), null);
       const hours = (Math.max(0, to - main.fromBlock + 1) * facts.blockMs) / 3_600_000;
       chain = { hours, fromStart: main.complete && from <= floor, trades: trades.length, error };
       if (info) {
-        info.readFrom = main.fromBlock <= to ? timeOf(main.fromBlock) : null;
+        const read = main.toBlock >= main.fromBlock && main.fromBlock <= to;
+        info.readFrom = read ? timeOf(main.fromBlock) : null;
         info.complete = main.complete;
+        if (read && !main.complete && main.toBlock < to) info.readTo = timeOf(main.toBlock);
         info.capped = main.capped;
-        info.sellsTo = main.fromBlock <= to ? timeOf(sellsTo) : null;
-        info.sellsComplete = main.complete && sellsTo >= facts.head;
+        info.archiveError = main.complete && sellsTo >= facts.head - HEAD_SLACK_BLOCKS ? undefined : archiveError;
+        info.sellsTo = read ? timeOf(sellsTo) : null;
+        info.otherPools = found.pools.length - pools.length;
+        info.sellsComplete = main.complete && sellsTo >= facts.head - (portal ? HEAD_SLACK_BLOCKS : 0);
       }
     } catch (error) {
       note(ctx, `scan history: ${errMsg(error)}`);
@@ -528,7 +560,7 @@ async function checkAddresses(ctx: Ctx, candidates: Candidate[]): Promise<{ pass
   if (f.DT_ONCHAIN_CHECK <= 0 || !ctx.rpc || candidates.length === 0) return { passed: candidates, failed: [] };
   let facts = new Map<string, WalletFacts | null>();
   try {
-    facts = await readWalletFacts(ctx.rpc, candidates.map((c) => c.trader.wallet));
+    facts = await readWalletFacts(backedRpc(ctx.env, ctx.budget)!, candidates.map((c) => c.trader.wallet));
   } catch (error) {
     note(ctx, `scan address check: ${errMsg(error)}`);
   }

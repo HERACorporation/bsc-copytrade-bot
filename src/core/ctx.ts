@@ -1,4 +1,4 @@
-import { Rpc } from '../chain/rpc.ts';
+import { BackedRpc, Rpc } from '../chain/rpc.ts';
 import { buildConfig, type Config } from '../config.ts';
 import { CountingDb, Kv, acquireLock, stmt } from '../db.ts';
 import { Budget, BudgetExceeded, COOLDOWN_STREAK_MS } from '../http.ts';
@@ -28,6 +28,11 @@ export function note(ctx: Ctx, text: string): void {
 
 export function buildRpc(env: Env, budget: Budget): Rpc | null {
   return env.BSC_RPC_URL ? new Rpc(env.BSC_RPC_URL, budget) : null;
+}
+
+/** For simple reads (wallet checks, block times): the configured node, and free public nodes for what it does not answer. */
+export function backedRpc(env: Env, budget: Budget): Rpc | null {
+  return env.BSC_RPC_URL ? new BackedRpc(env.BSC_RPC_URL, budget, env.BSC_RPC_BACKUP_URL) : null;
 }
 
 /** Sends a Telegram alert at most once per cooldown for the same key (used for repeating problems). */

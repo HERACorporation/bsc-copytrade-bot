@@ -32,6 +32,8 @@ import {
   awaitingKey, cancelKeyPrompt, confirmLive, goLive, goPaper, latinDigits, looksLikeSecret, modeText, moneyBlock, moneyLines, myWallet, receiveKey, removeKey,
   resetMoney, setKey, setMoney, straySecret, switchLines, walletLink, type Incoming,
 } from './control.ts';
+import { BackedRpc } from '../chain/rpc.ts';
+import { portalFrom, readPortalLogs } from '../sources/portal.ts';
 import {
   autoCommand, awaitingWallet, cancelWalletPrompt, confirmSafetyOff, manualCommand, receiveWallet, removeFromManual, safetyCommand, safetyDisable, safetyEnable,
 } from './copy.ts';
@@ -566,6 +568,27 @@ async function selftest(ctx: Ctx): Promise<string> {
       if (!logs) throw new Error('این RPC فیلتر بدون آدرس را نمی‌پذیرد؛ یک سرویس‌دهنده‌ی دیگر (NodeReal / Ankr / QuickNode) امتحان کنید');
       return 'پذیرفته شد';
     });
+    const nodes = new BackedRpc(ctx.env.BSC_RPC_URL!, ctx.budget, ctx.env.BSC_RPC_BACKUP_URL).backups;
+    if (nodes.length > 0) {
+      await check('نود پشتیبان (بررسی کیف پول‌ها)', async () => {
+        const answers = await Promise.allSettled(nodes.map((n) => n.blockNumber()));
+        const ok = answers.filter((a) => a.status === 'fulfilled').length;
+        if (ok === 0) throw (answers[0] as PromiseRejectedResult).reason;
+        return `${ok} از ${nodes.length} جواب داد`;
+      });
+    } else lines.push('➖ نود پشتیبان خاموش است (BSC_RPC_BACKUP_URL = off)');
+    const portal = portalFrom(ctx.env);
+    if (portal) {
+      await check('بایگانی تاریخچه (SQD Portal، برای /scan با تاریخ)', async () => {
+        const head = await rpc.blockNumber();
+        const from = Math.max(0, head - 1000);
+        const got = await readPortalLogs(ctx.budget, portal, {
+          from, to: from + 100, filters: [{ address: [CAKE], topic0: [TRANSFER_TOPIC] }], deadline: Date.now() + 10_000, maxRequests: 3, maxLogs: 20_000,
+        });
+        if (!got.complete) throw new Error(got.error ?? 'پاسخ ناقص');
+        return `خوانده شد (${got.logs.length} انتقال)`;
+      });
+    } else lines.push('➖ بایگانی تاریخچه خاموش است (LOGS_PORTAL_URL = off)');
   } else lines.push('❌ RPC: BSC_RPC_URL تنظیم نشده');
 
   const source = keySource(ctx);

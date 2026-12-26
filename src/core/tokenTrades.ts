@@ -1,9 +1,10 @@
 import { addressToTopic, topicToAddress } from '../chain/abi.ts';
 import { BURN_ADDRESSES, PANCAKE_V2_ROUTER, QUOTE_TOKENS, STABLES, TRANSFER_TOPIC, WBNB } from '../chain/constants.ts';
 import type { Log, LogFilter, Rpc } from '../chain/rpc.ts';
-import { BudgetExceeded } from '../http.ts';
+import { BudgetExceeded, type Budget } from '../http.ts';
 import type { PoolTrade } from '../sources/geckoterminal.ts';
 import type { Trader } from '../sources/mobula.ts';
+import { MAX_PORTAL_WALLETS, readPortalLogs, type Portal, type PortalFilter } from '../sources/portal.ts';
 import { errMsg, lc } from '../util.ts';
 
 // WHO TRADED A TOKEN, and how much each one made on it, without a paid service (used by /scan).
@@ -185,6 +186,58 @@ export async function readPoolHistory(rpc: Rpc, o: HistoryOptions): Promise<Pool
   out.complete = o.forward ? out.toBlock >= o.head : out.fromBlock <= o.floor;
   if (!out.complete && failure) out.error = failure.slice(0, 160);
   if (!out.complete && out.tokenLogs.length + out.quoteLogs.length >= (o.maxLogs ?? MAX_LOGS)) out.capped = true;
+  return out;
+}
+
+// ------------------------------------------------------------------ reading forward, the log archive first
+
+export interface ForwardOptions extends HistoryOptions {
+  /** only the transactions in which one of these sent or received the token (the archive can filter this, a node cannot) */
+  wallets?: string[];
+}
+
+function archiveFilters(o: ForwardOptions): PortalFilter[] {
+  const address = [o.token];
+  const topic0 = [TRANSFER_TOPIC];
+  if (o.wallets && o.wallets.length <= MAX_PORTAL_WALLETS) {
+    const wallets = o.wallets.map(addressToTopic);
+    // transactionLogs: the whole transaction comes back, with the money that moved in or out of the pool
+    return [{ address, topic0, topic1: wallets, transactionLogs: true }, { address, topic0, topic2: wallets, transactionLogs: true }];
+  }
+  const pools = o.pools.map(addressToTopic);
+  const quotes = [...QUOTE_TOKENS];
+  return [{ address, topic0 }, { address: quotes, topic0, topic2: pools }, { address: quotes, topic0, topic1: pools }];
+}
+
+/**
+ * Reads [floor, head] from the floor up: the log archive first, then the node for the blocks after the last one the archive
+ * gave. When the archive gives nothing, nothing is asked of the node here (toBlock < floor): the caller decides how to read.
+ */
+export async function readForward(rpc: Rpc, budget: Budget, portal: Portal, o: ForwardOptions): Promise<PoolHistory & { archiveError?: string }> {
+  const maxLogs = o.maxLogs ?? MAX_LOGS;
+  const got = await readPortalLogs(budget, portal, { from: o.floor, to: o.head, filters: archiveFilters(o), deadline: o.deadline, maxRequests: o.maxRequests, maxLogs });
+  const out: PoolHistory & { archiveError?: string } = {
+    tokenLogs: [], quoteLogs: [], fromBlock: o.floor, toBlock: got.toBlock, complete: got.toBlock >= o.head, range: o.range ?? 0,
+    requests: got.requests, capped: got.capped, archiveError: got.error,
+  };
+  const seen = new Set<string>();
+  for (const log of got.logs) {
+    const key = `${log.transactionHash}:${log.logIndex}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    if (log.address === o.token) out.tokenLogs.push(log);
+    else if (QUOTE_TOKENS.has(log.address)) out.quoteLogs.push(log);
+  }
+  if (got.toBlock < o.floor || out.complete || out.capped || out.requests >= o.maxRequests) return out;
+  const rest = await readPoolHistory(rpc, { ...o, floor: got.toBlock + 1, forward: true, maxRequests: o.maxRequests - out.requests, maxLogs: maxLogs - got.logs.length });
+  out.tokenLogs = out.tokenLogs.concat(rest.tokenLogs);
+  out.quoteLogs = out.quoteLogs.concat(rest.quoteLogs);
+  out.toBlock = Math.max(out.toBlock, rest.toBlock);
+  out.complete = out.toBlock >= o.head;
+  out.requests += rest.requests;
+  out.range = rest.range || out.range;
+  out.capped = rest.capped;
+  out.error = rest.error;
   return out;
 }
 

@@ -25,6 +25,9 @@ export interface Env {
   TELEGRAM_CHAT_ID?: string;
   TELEGRAM_WEBHOOK_SECRET?: string;
   BSC_RPC_URL?: string; // one URL or several separated by commas
+  BSC_RPC_BACKUP_URL?: string; // backup nodes for simple reads (comma separated); empty = two free public nodes, "off" = none
+  LOGS_PORTAL_URL?: string; // log archive used by /scan with dates; empty = the free public SQD Portal, "off" = only the RPC node
+  LOGS_PORTAL_KEY?: string; // API key of a paid or own Portal
   MOBULA_API_KEY?: string;
   DEXTOOLS_API_KEY?: string;
   DEXPAPRIKA_API_KEY?: string; // optional free key from console.dexpaprika.com: its allowance is per key, not per (shared) IP
